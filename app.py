@@ -10800,7 +10800,7 @@ def _compute_reco_result(instrument: str, timeframe: str, dp_clean: float | None
             pass
 
     reco_action = str(rec.get("recommendation") or "").upper()
-    if persist and reco_action in ("BUY", "SELL"):
+    if persist and reco_action in ("BUY", "SELL") and _instrument_market_active(instrument):
         try:
             trade_sym = str(rec.get("display_symbol") or rec.get("symbol") or instrument).upper()
             und = str(rec.get("underlying") or instrument).upper()
@@ -16125,7 +16125,8 @@ async def add_notification(user_id: int, category: str, severity: str, materiali
     db_exec("INSERT INTO notifications(id,user_id,category,severity,materiality,title,body,unread,dedupe_key,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)", [nid,user_id,category,severity,float(materiality),title,body,1,dedupe_key,now_iso()])
     await EVENT_BUS.publish({"type": "notification", "id": nid, "user_id": user_id, "category": category, "severity": severity, "materiality": materiality, "title": title, "body": body, "timestamp": now_iso()})
     try:
-        if category in ("risk_event", "position_opened", "position_closed", "order_execution", "order_placed", "order_executed"):
+        _any_open = bool(market_session("NSE_EQ").get("active") or market_session("MCX").get("active"))
+        if category in ("risk_event", "position_opened", "position_closed", "order_execution", "order_placed", "order_executed") and _any_open:
             tg_text = format_risk_alert(title, body, severity)
             asyncio.create_task(dispatch_telegram_alert(db_exec, user_id, "risk", tg_text, dedupe_key=f"tg:risk:{title}:{user_id}"))
         elif category in ("material_news", "news") and float(materiality or 0) >= 80:
@@ -16569,6 +16570,8 @@ def _save_auto_recommendation(user_id: int, analysis: dict[str,Any]) -> dict[str
     entry=instrument.get("entry")
     score=float(analysis.get("score") or 0)
     basis={"analysis":analysis,"options":analysis.get("option_candidate")}
+    if not _instrument_market_active(str(analysis.get("symbol") or symbol)):
+        return {}   # market closed: no new recommendation rows (they would carry stale last-close prices)
 
     # Item 15: Maximum 1 auto recommendation every 5 minutes (300s)
     last_auto = db_exec("SELECT * FROM recommendations WHERE user_id=? AND source='auto' ORDER BY created_at DESC LIMIT 1", [user_id], "one")
@@ -16587,12 +16590,7 @@ def _save_auto_recommendation(user_id: int, analysis: dict[str,Any]) -> dict[str
     rid=secrets.token_hex(12); now=now_iso()
     db_exec("INSERT INTO recommendations(id,user_id,source,symbol,recommendation,timeframe,entry,target,stop_loss,rationale,technical_basis,news_basis,option_basis,created_at,underlying,instrument_key,instrument_kind,option_side,option_strike,option_expiry,score,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",[rid,user_id,"auto",symbol,side,"5m",entry,instrument.get("target"),instrument.get("stop_loss"),analysis.get("reason"),json.dumps(analysis.get("timeframes"),default=str),json.dumps(analysis.get("news"),default=str),json.dumps(analysis.get("option_candidate"),default=str) if analysis.get("option_candidate") else None,now,analysis.get("symbol"),instrument.get("instrument_key"),instrument.get("kind"),instrument.get("option_type"),instrument.get("strike"),instrument.get("expiry"),score,"NEW"] )
     reco_item = db_exec("SELECT * FROM recommendations WHERE id=?",[rid],"one")
-    try:
-        if reco_item and float(score or 0) >= 70 and side in ("BUY", "SELL"):
-            tg_text = format_recommendation_alert(reco_item)
-            asyncio.create_task(dispatch_telegram_alert(db_exec, user_id, "recommendation", tg_text, dedupe_key=f"tg:rec:{symbol}:{side}"))
-    except Exception:
-        pass
+    # Telegram for calls comes only from the event dispatcher (market-hours rules, honest fills); nothing is sent from here.
     return reco_item
 
 def _position_mark_and_pnl(user_id: int) -> None:
@@ -16737,8 +16735,8 @@ async def _auto_trade_cycle_user(user_id:int) -> dict[str,Any]:
         try:
             is_mcx = any(k in sym.upper() for k in ["MCX", "CRUDE", "GOLD", "SILVER", "NATURALGAS"])
             sym_seg = "MCX" if is_mcx else "NSE_EQ"
-            if is_live and not bool(market_session(sym_seg, datetime.now(IST)).get("active")):
-                return (0, 0)
+            if not bool(market_session(sym_seg, datetime.now(IST)).get("active")):
+                return (0, 0)   # paper and live alike: never record or "trade" on a closed market (prices are last-close)
             analysis=await asyncio.to_thread(auto_trade_candidate,sym,True)
             rec=_save_auto_recommendation(user_id,analysis)
             if not rec or str(rec.get("status") or "NEW").upper() not in {"NEW","GENERATED"}: return (0,1)
