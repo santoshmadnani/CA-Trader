@@ -8581,6 +8581,49 @@ async def multi_agent_harness_page(request: Request) -> Response:
     return HTMLResponse(HARNESS_HTML_PATH.read_text(encoding="utf-8"), headers=HTML_PAGE_HEADERS)
 
 
+# Train Ticket Bot: public download page for the IRCTC Split Finder browser extension.
+# The extension runs only in the user's own IRCTC tab; this server just hands out the files.
+TRAINBOT_DIR = BASE_DIR / "trainticketbot"
+TRAINBOT_EXT_DIR = TRAINBOT_DIR / "extension"
+_TRAINBOT_ZIP: dict[str, Any] = {"key": None, "data": b""}
+
+
+def _trainbot_zip_bytes() -> bytes:
+    """Zip the extension folder in memory (rebuilt only when a file changes)."""
+    import io
+    import zipfile
+    files = sorted(p for p in TRAINBOT_EXT_DIR.rglob("*") if p.is_file())
+    key = tuple((str(p.relative_to(TRAINBOT_EXT_DIR)), p.stat().st_mtime_ns, p.stat().st_size) for p in files)
+    if _TRAINBOT_ZIP["key"] != key:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for p in files:
+                zf.write(p, "IRCTC Split Finder/" + p.relative_to(TRAINBOT_EXT_DIR).as_posix())
+        _TRAINBOT_ZIP["key"] = key
+        _TRAINBOT_ZIP["data"] = buf.getvalue()
+    return _TRAINBOT_ZIP["data"]
+
+
+@app.get("/trainticketbot", response_class=HTMLResponse)
+@app.get("/trainticketbot/", response_class=HTMLResponse)
+async def trainticketbot_page(request: Request) -> Response:
+    page = TRAINBOT_DIR / "index.html"
+    if not page.exists():
+        return error_json("UI_NOT_FOUND", "trainticketbot/index.html is missing", 500)
+    return HTMLResponse(page.read_text(encoding="utf-8"), headers=HTML_PAGE_HEADERS)
+
+
+@app.get("/trainticketbot/IRCTC-Split-Finder.zip", include_in_schema=False)
+async def trainticketbot_download(request: Request) -> Response:
+    if not (TRAINBOT_EXT_DIR / "manifest.json").exists():
+        return error_json("NOT_FOUND", "Extension files are missing", 404)
+    data = await asyncio.to_thread(_trainbot_zip_bytes)
+    return Response(data, media_type="application/zip", headers={
+        "Content-Disposition": 'attachment; filename="IRCTC-Split-Finder.zip"',
+        "Cache-Control": "no-cache",
+    })
+
+
 @app.get("/api/agents/telemetry")
 async def agents_telemetry(request: Request, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
     """Returns real server-side agent telemetry, market state, and live recommendation counts."""

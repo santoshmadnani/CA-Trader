@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "IRCTC Split Finder",
+  "version": "1.0.0",
+  "description": "Finds part journeys on the same train where every leg is confirmed, using your own IRCTC session.",
+  "permissions": ["storage"],
+  "content_scripts": [
+    {
+      "matches": ["https://www.irctc.co.in/*", "https://*.irctc.co.in/*"],
+      "js": ["src/core.js", "src/page.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://www.irctc.co.in/*", "https://*.irctc.co.in/*"],
+      "js": ["src/core.js", "src/content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

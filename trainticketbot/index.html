@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Train Ticket Bot - IRCTC Split Finder | CA Trader</title>
+<style>
+  :root { --bg:#0d1117; --card:#161b22; --line:#30363d; --text:#e6edf3; --muted:#8b949e; --accent:#fb792b; --ok:#3fb950; --blue:#58a6ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.55 "Segoe UI", Roboto, Arial, sans-serif; }
+  .wrap { max-width:820px; margin:0 auto; padding:28px 18px 60px; }
+  .top { display:flex; justify-content:space-between; align-items:center; margin-bottom:26px; }
+  .top a { color:var(--muted); text-decoration:none; font-size:13px; }
+  h1 { font-size:28px; margin:0 0 6px; }
+  .sub { color:var(--muted); margin:0 0 22px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px 20px; margin-bottom:16px; }
+  .card h2 { font-size:17px; margin:0 0 10px; }
+  .dl { display:inline-block; background:var(--accent); color:#fff; font-weight:700; text-decoration:none; padding:12px 22px; border-radius:8px; }
+  .dl:hover { filter:brightness(1.08); }
+  .meta { color:var(--muted); font-size:13px; margin-left:12px; }
+  ol, ul { margin:0; padding-left:20px; }
+  li { margin:5px 0; }
+  code { background:#0b0f14; border:1px solid var(--line); border-radius:5px; padding:1px 6px; font-size:13px; }
+  .example { display:grid; grid-template-columns:1fr auto; gap:4px 14px; font-size:14px; }
+  .example .no { color:#f85149; } .example .yes { color:var(--ok); font-weight:600; }
+  .note { color:var(--muted); font-size:13px; }
+  .warn { border-color:#9e6a03; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top"><b>CA Trader</b><a href="/">Back to catrader.site</a></div>
+
+  <h1>Train Ticket Bot</h1>
+  <p class="sub">IRCTC Split Finder: when your full journey is waitlisted, it finds part journeys on the <b>same train</b> where every ticket is confirmed.</p>
+
+  <div class="card">
+    <h2>Example</h2>
+    <div class="example">
+      <span>ADI &rarr; BCT, 3A, Fri 20 Nov</span><span class="no">GNWL25 / WL12</span>
+      <span>Ticket 1: ADI &rarr; ST, Fri 20 Nov</span><span class="yes">AVAILABLE-0004</span>
+      <span>Ticket 2: ST &rarr; BCT, Sat 21 Nov (after midnight)</span><span class="yes">AVAILABLE-0011</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <a class="dl" href="/trainticketbot/IRCTC-Split-Finder.zip">Download for Microsoft Edge / Chrome</a>
+    <span class="meta">Free browser extension, about 15 KB</span>
+  </div>
+
+  <div class="card">
+    <h2>Install (one time)</h2>
+    <ol>
+      <li>Unzip the download to a folder you will keep, e.g. <code>D:\IRCTC Split Finder</code>.</li>
+      <li>Open <code>edge://extensions</code> (Chrome: <code>chrome://extensions</code>).</li>
+      <li>Turn on <b>Developer mode</b>.</li>
+      <li>Click <b>Load unpacked</b> and choose the folder that has <code>manifest.json</code>.</li>
+      <li>Open or reload <code>www.irctc.co.in</code>.</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h2>Use</h2>
+    <ol>
+      <li>On IRCTC, do <b>one normal train search</b> and open availability for any train. The extension learns your session from it.</li>
+      <li>Click the blue <b>Split Finder</b> button at the bottom-right of the IRCTC page.</li>
+      <li>Enter train number, boarding date, From and To codes, class and quota, then <b>Find confirmed split</b>.</li>
+      <li>Book each ticket it lists as a normal IRCTC booking (you enter captcha and pay).</li>
+    </ol>
+    <p class="note">It checks the direct ticket first, then two tickets via every stop, then three tickets if needed. By default it makes at most 40 checks, 1.5 seconds apart.</p>
+  </div>
+
+  <div class="card warn">
+    <h2>Good to know</h2>
+    <ul>
+      <li>It runs only inside your own IRCTC tab, with your own login. Nothing is sent to catrader.site or any other server.</li>
+      <li>Each leg is a separate ticket and PNR. You may need to change coach or berth at the split station, and a missed leg is not covered by the other ticket.</li>
+      <li>Keep searches reasonable. Heavy automated use can get an IRCTC account flagged.</li>
+      <li>If the train route does not load, enter the stops under <b>Advanced &rarr; Route stops</b>, e.g. <code>ADI, BRC, ST+1, BCT+1</code> (+1 = reached the next day).</li>
+    </ul>
+  </div>
+</div>
+</body>
+</html>
