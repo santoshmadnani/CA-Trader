@@ -26,6 +26,7 @@ jobs:
           username: ubuntu
           key: ${{ secrets.ORACLE_SSH_KEY }}
           envs: CA_MCP_TOKEN
+          command_timeout: 5m
           script: |
             set -eu
             cd /home/ubuntu/CA-Trader
@@ -43,9 +44,8 @@ jobs:
             token = os.environ.get("CA_MCP_TOKEN", "")
             if not token or any(c in token for c in "\r\n\0"):
                 raise SystemExit("[ERROR] Token is empty or contains an unsupported newline/NUL")
-            original = p.read_text()
-            lines = original.splitlines()
-            lines = [line for line in lines if not line.lstrip().startswith("CA_MCP_TOKEN=")]
+            lines = [line for line in p.read_text().splitlines()
+                     if not line.lstrip().startswith("CA_MCP_TOKEN=")]
             escaped = token.replace("\\", "\\\\").replace('"', '\\"')
             lines.append('CA_MCP_TOKEN="' + escaped + '"')
             data = "\n".join(lines) + "\n"
@@ -69,11 +69,25 @@ jobs:
               exit 1
             fi
 
-            if sudo -n systemctl restart catrader && sleep 4 && sudo -n systemctl is-active --quiet catrader && curl -fsS http://127.0.0.1:8000/health >/dev/null; then
-              echo "[OK] CA Trader restarted and local health check passed."
+            sudo -n systemctl restart catrader
+            echo ">>> WAITING UP TO 120 SECONDS FOR UVICORN HEALTH (PORT 8000) <<<"
+            HEALTH_OK=0
+            for i in $(seq 1 60); do
+              if sudo -n systemctl is-active --quiet catrader && curl -s -f http://127.0.0.1:8000/health >/dev/null; then
+                echo ">>> LOCAL HEALTH CHECK PASSED (attempt $i) <<<"
+                HEALTH_OK=1
+                break
+              fi
+              sleep 2
+            done
+
+            if [ "$HEALTH_OK" -eq 1 ]; then
+              echo "[OK] CA Trader restarted and health check passed."
               rm -f "$BACKUP"
             else
-              echo "[ERROR] Restart/health check failed; restoring previous .env."
+              echo "[ERROR] Health check timed out; recent service logs follow."
+              sudo -n journalctl -u catrader -n 40 --no-pager || true
+              echo "[ROLLBACK] Restoring previous .env and restarting service."
               cp -p "$BACKUP" .env
               sudo -n systemctl restart catrader || true
               rm -f "$BACKUP"
