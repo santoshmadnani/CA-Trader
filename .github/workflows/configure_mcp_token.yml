@@ -1,0 +1,81 @@
+name: Configure dedicated CA Trader MCP token
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_update:
+        description: "Confirm adding CA_MCP_TOKEN to the Oracle CA Trader .env and restarting the service"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  configure-mcp-token:
+    if: ${{ inputs.confirm_update == true }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Add MCP token safely and verify CA Trader
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          CA_MCP_TOKEN: ${{ secrets.CA_MCP_TOKEN }}
+        with:
+          host: ${{ secrets.ORACLE_HOST }}
+          username: ubuntu
+          key: ${{ secrets.ORACLE_SSH_KEY }}
+          envs: CA_MCP_TOKEN
+          script: |
+            set -eu
+            cd /home/ubuntu/CA-Trader
+            test -f .env || { echo "[ERROR] .env file not found"; exit 1; }
+            test -n "${CA_MCP_TOKEN:-}" || { echo "[ERROR] CA_MCP_TOKEN secret is empty or unavailable"; exit 1; }
+
+            export CA_MCP_TOKEN
+            BACKUP=".env.mcp-backup-$(date +%Y%m%d%H%M%S)"
+            cp -p .env "$BACKUP"
+            chmod 600 "$BACKUP"
+
+            if ! /usr/bin/python3 - <<'PY'
+            import os, pathlib, stat, tempfile
+            p = pathlib.Path(".env")
+            token = os.environ.get("CA_MCP_TOKEN", "")
+            if not token or any(c in token for c in "\r\n\0"):
+                raise SystemExit("[ERROR] Token is empty or contains an unsupported newline/NUL")
+            original = p.read_text()
+            lines = original.splitlines()
+            lines = [line for line in lines if not line.lstrip().startswith("CA_MCP_TOKEN=")]
+            escaped = token.replace("\\", "\\\\").replace('"', '\\"')
+            lines.append('CA_MCP_TOKEN="' + escaped + '"')
+            data = "\n".join(lines) + "\n"
+            mode = stat.S_IMODE(p.stat().st_mode)
+            fd, tmp = tempfile.mkstemp(prefix=".env.mids.", dir=str(p.parent))
+            try:
+                with os.fdopen(fd, "w") as f:
+                    f.write(data)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.chmod(tmp, mode)
+                os.replace(tmp, p)
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            print("[OK] Dedicated MCP token written; value not displayed.")
+            PY
+            then
+              cp -p "$BACKUP" .env
+              rm -f "$BACKUP"
+              exit 1
+            fi
+
+            if sudo -n systemctl restart catrader && sleep 4 && sudo -n systemctl is-active --quiet catrader && curl -fsS http://127.0.0.1:8000/health >/dev/null; then
+              echo "[OK] CA Trader restarted and local health check passed."
+              rm -f "$BACKUP"
+            else
+              echo "[ERROR] Restart/health check failed; restoring previous .env."
+              cp -p "$BACKUP" .env
+              sudo -n systemctl restart catrader || true
+              rm -f "$BACKUP"
+              exit 1
+            fi
