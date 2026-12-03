@@ -213,11 +213,17 @@ export default {
       service:"MIDS", telegram:!!env.TELEGRAM_BOT_TOKEN, gemini:!!env.GEMINI_API_KEY,
       caTraderToken:!!env.CA_MCP_TOKEN, kv:!!env.MIDS_KV, tradingMode:"manual only", supportedQuoteSymbols:SYMBOLS
     });
-    if (request.method === "GET" && url.pathname === "/api/quote") {
+    if (request.method === "GET" && ["/api/quote", "/api/options", "/api/setups", "/api/backtest"].includes(url.pathname)) {
       const supplied = request.headers.get("x-mids-admin") || url.searchParams.get("key") || "";
       if (!env.MIDS_ADMIN_SECRET || supplied !== env.MIDS_ADMIN_SECRET) return json({ error:"Unauthorized" },401);
-      try { return json(await getQuote(env, url.searchParams.get("symbol") || "NIFTY")); }
-      catch(e) { return json({ error:e.message },502); }
+      const symbol = url.searchParams.get("symbol") || "NIFTY";
+      try {
+        if (url.pathname === "/api/quote") return json(await getQuote(env, symbol));
+        if (!SYMBOLS.includes(String(symbol).toUpperCase())) return json({error:"Supported index symbols: " + SYMBOLS.join(", ")},400);
+        if (url.pathname === "/api/options") return json(await caRequest(env, "/api/options/" + encodeURIComponent(symbol.toUpperCase()) + "/chain"));
+        if (url.pathname === "/api/setups") return json(await getRecommendationHistory(env, symbol, url.searchParams.get("limit") || 8));
+        if (url.pathname === "/api/backtest") return json(await getBacktest(env, symbol, url.searchParams.get("count") || 100));
+      } catch(e) { return json({ error:e.message },502); }
     }
     if (request.method === "POST" && url.pathname === "/telegram/webhook") {
       const secret = request.headers.get("x-telegram-bot-api-secret-token") || "";
