@@ -100,22 +100,37 @@ async function geminiSummary(env, prompt) {
   if (!r.ok) throw new Error("Gemini HTTP " + r.status + ": " + JSON.stringify(d).slice(0, 250));
   return d.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("\n") || "No AI summary returned.";
 }
+async function getRecommendationHistory(env, symbol, limit = 8) {
+  const s = SYMBOLS.includes(String(symbol || "").toUpperCase()) ? String(symbol).toUpperCase() : "NIFTY";
+  const n = Math.max(1, Math.min(20, Number(limit) || 8));
+  return caRequest(env, "/api/recommendations/history?symbol=" + encodeURIComponent(s) + "&limit=" + n);
+}
+async function getBacktest(env, symbol, count = 100) {
+  const s = SYMBOLS.includes(String(symbol || "").toUpperCase()) ? String(symbol).toUpperCase() : "NIFTY";
+  const n = Math.max(10, Math.min(100, Number(count) || 100));
+  return caRequest(env, "/api/backtest/100-trades?symbol=" + encodeURIComponent(s) + "&timeframe=5m&count=" + n);
+}
+function compactData(value, max = 2600) {
+  return JSON.stringify(value, null, 2).slice(0, max).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+}
 async function sendIndexReport(env, label) {
   if (!env.MIDS_KV) throw new Error("Bind a Cloudflare KV namespace named MIDS_KV to enable scheduled Telegram reports.");
   const chatId = await env.MIDS_KV.get("telegram_chat_id");
   if (!chatId) throw new Error("No Telegram chat registered. Send /start to your bot first.");
   const quotes = await Promise.all(SYMBOLS.map(async s => { try { return await getQuote(env, s); } catch (e) { return { symbol:s, error:e.message }; } }));
+  const recs = await Promise.all(SYMBOLS.map(async s => { try { return {symbol:s, data:await getRecommendationHistory(env,s,5)}; } catch(e) { return {symbol:s,error:e.message}; } }));
   const quoteBlock = quotes.map(q => q.error ? q.symbol + ": unavailable (" + q.error + ")" :
     q.symbol + ": LTP " + money(q.ltp) + ", O/H/L " + [q.open,q.high,q.low].map(money).join("/") +
     ", prev close " + money(q.previous_close) + ", change " + (q.change_pct === null ? "N/A" : q.change_pct + "%")).join("\n");
+  const recBlock = compactData(recs, 1900);
   const now = new Date().toLocaleString("en-IN", { timeZone: IST, dateStyle:"medium", timeStyle:"short" });
   const prompt = "You are a cautious Indian derivatives market analyst. Create a concise " + label +
-    " report using ONLY these supplied index quotes. Do not invent GIFT Nifty, FII/DII, crude, USDINR, VIX, news, option-chain, or global-market data. Clearly label unavailable context. No guaranteed predictions. Options buying only, manual execution only. State that quotes may be previous-close/stale outside market hours.\nAs of " + now + " IST\n" + quoteBlock;
+    " report using ONLY these supplied index quotes and CA Trader recommendation-history responses. Distinguish existing recorded setups from new live signals. Do not invent GIFT Nifty, FII/DII, crude, USDINR, VIX, news, option-chain, or global-market data. Clearly label unavailable context and stale quotes. Do not call a setup valid unless its supplied status and timestamps establish that. No guaranteed predictions. Options buying only, manual execution only.\nAs of " + now + " IST\nQuotes:\n" + quoteBlock + "\nRecorded recommendations:\n" + recBlock;
   let summary;
   try { summary = await geminiSummary(env, prompt); } catch (e) { summary = "AI summary failed: " + e.message; }
   const message = "🌅 <b>MIDS " + label.toUpperCase() + " REPORT</b>\n" + now + " IST\n\n<b>Index data</b>\n" +
-    quoteBlock + "\n\n<b>Analyst notes</b>\n" + summary +
-    "\n\n<i>Data gaps are shown, not guessed. This is analysis only, not an order or a guaranteed signal.</i>";
+    quoteBlock + "\n\n<b>Recorded setups (not necessarily live)</b>\n<pre>" + recBlock.slice(0,1250) + "</pre>\n\n<b>Analyst notes</b>\n" + summary +
+    "\n\n<i>Data gaps are shown, not guessed. Recorded setups are not live trade instructions. Analysis only; no orders.</i>";
   await telegram(env, chatId, message.slice(0, 3900));
 }
 function commandText(update) { return update?.message?.text?.trim() || ""; }
@@ -163,10 +178,29 @@ async function handleTelegram(env, update) {
     if (!SYMBOLS.includes(s)) { await telegram(env, chatId, "Supported indices: " + SYMBOLS.join(", ")); return; }
     try {
       const d = await caRequest(env, "/api/recommendations/" + encodeURIComponent(s));
-      await telegram(env, chatId, "📌 <b>" + s + " SETUP RESPONSE</b>\n<pre>" +
-        JSON.stringify(d, null, 2).slice(0, 2800).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;") +
-        "</pre>\nConfirm entry, stop, target, expiry and option premium before any manual trade.");
-    } catch (e) { await telegram(env, chatId, "⚠️ Setup unavailable: " + e.message); }
+      await telegram(env, chatId, "📌 <b>" + s + " CURRENT MODEL ANALYSIS</b>\n<pre>" + compactData(d, 2600) +
+        "</pre>\nTreat as analysis, not an instruction. Confirm freshness, option premium, liquidity and risk before manual execution.");
+    } catch (e) { await telegram(env, chatId, "⚠️ Model analysis unavailable: " + e.message); }
+    return;
+  }
+  if (c === "/setups") {
+    const s = String(arg || "NIFTY").toUpperCase();
+    if (!SYMBOLS.includes(s)) { await telegram(env, chatId, "Supported indices: " + SYMBOLS.join(", ")); return; }
+    try {
+      const d = await getRecommendationHistory(env, s, 8);
+      await telegram(env, chatId, "🗂️ <b>" + s + " RECORDED SETUPS</b>\n<pre>" + compactData(d, 3000) +
+        "</pre>\nThese are historical/recorded entries; check timestamps and status before treating any as active.");
+    } catch(e) { await telegram(env, chatId, "⚠️ Setup history unavailable: " + e.message); }
+    return;
+  }
+  if (c === "/backtest") {
+    const s = String(arg || "NIFTY").toUpperCase();
+    if (!SYMBOLS.includes(s)) { await telegram(env, chatId, "Supported indices: " + SYMBOLS.join(", ")); return; }
+    try {
+      const d = await getBacktest(env, s, 100);
+      await telegram(env, chatId, "🧪 <b>" + s + " 100-TRADE BACKTEST</b>\n<pre>" + compactData(d, 3000) +
+        "</pre>\nHistorical results are not a guarantee of future performance. Check sample size, period, costs and drawdown.");
+    } catch(e) { await telegram(env, chatId, "⚠️ Backtest unavailable: " + e.message); }
     return;
   }
   await telegram(env, chatId, "Unknown command. Send /help for available commands.");
