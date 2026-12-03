@@ -119,7 +119,7 @@ async function sendIndexReport(env, label) {
   if (!chatId) throw new Error("No Telegram chat registered. Send /start to your bot first.");
   const quotes = await Promise.all(SYMBOLS.map(async s => { try { return await getQuote(env, s); } catch (e) { return { symbol:s, error:e.message }; } }));
   const recs = await Promise.all(SYMBOLS.map(async s => { try { return {symbol:s, data:await getRecommendationHistory(env,s,5)}; } catch(e) { return {symbol:s,error:e.message}; } }));
-  const quoteBlock = quotes.map(q => q.error ? q.symbol + ": unavailable (" + q.error + ")" :
+  const quoteBlock = quotes.map((q: any) => q.error ? q.symbol + ": unavailable (" + q.error + ")" :
     q.symbol + ": LTP " + money(q.ltp) + ", O/H/L " + [q.open,q.high,q.low].map(money).join("/") +
     ", prev close " + money(q.previous_close) + ", change " + (q.change_pct === null ? "N/A" : q.change_pct + "%")).join("\n");
   const recBlock = compactData(recs, 1900);
@@ -221,8 +221,8 @@ export default {
         if (url.pathname === "/api/quote") return json(await getQuote(env, symbol));
         if (!SYMBOLS.includes(String(symbol).toUpperCase())) return json({error:"Supported index symbols: " + SYMBOLS.join(", ")},400);
         if (url.pathname === "/api/options") return json(await caRequest(env, "/api/options/" + encodeURIComponent(symbol.toUpperCase()) + "/chain"));
-        if (url.pathname === "/api/setups") return json(await getRecommendationHistory(env, symbol, url.searchParams.get("limit") || 8));
-        if (url.pathname === "/api/backtest") return json(await getBacktest(env, symbol, url.searchParams.get("count") || 100));
+        if (url.pathname === "/api/setups") return json(await getRecommendationHistory(env, symbol, Number(url.searchParams.get("limit") || 8)));
+        if (url.pathname === "/api/backtest") return json(await getBacktest(env, symbol, Number(url.searchParams.get("count") || 100)));
       } catch(e) { return json({ error:e.message },502); }
     }
     if (request.method === "POST" && url.pathname === "/telegram/webhook") {
