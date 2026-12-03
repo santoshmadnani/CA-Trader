@@ -119,7 +119,7 @@ async function sendIndexReport(env, label) {
   if (!chatId) throw new Error("No Telegram chat registered. Send /start to your bot first.");
   const quotes = await Promise.all(SYMBOLS.map(async s => { try { return { ...await getQuote(env, s), error: null }; } catch (e) { return { symbol:s, error:e.message, ltp:null, open:null, high:null, low:null, previous_close:null, change_pct:null }; } }));
   const recs = await Promise.all(SYMBOLS.map(async s => { try { return {symbol:s, data:await getRecommendationHistory(env,s,5)}; } catch(e) { return {symbol:s,error:e.message}; } }));
-  const quoteBlock = quotes.map((q: any) => q.error ? q.symbol + ": unavailable (" + q.error + ")" :
+  const quoteBlock = quotes.map(q => q.error ? q.symbol + ": unavailable (" + q.error + ")" :
     q.symbol + ": LTP " + money(q.ltp) + ", O/H/L " + [q.open,q.high,q.low].map(money).join("/") +
     ", prev close " + money(q.previous_close) + ", change " + (q.change_pct === null ? "N/A" : q.change_pct + "%")).join("\n");
   const recBlock = compactData(recs, 1900);
