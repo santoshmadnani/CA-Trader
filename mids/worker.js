@@ -1,0 +1,202 @@
+/**
+ * MIDS — Market Intelligence & Decision System
+ * Cloudflare Worker. Read-only market intelligence; never places orders.
+ *
+ * Required Worker secrets:
+ * TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, CA_MCP_TOKEN, MIDS_ADMIN_SECRET
+ * GEMINI_API_KEY is optional (narrative summaries only).
+ * Bind a Cloudflare KV namespace as MIDS_KV to persist the Telegram chat ID.
+ */
+const IST = "Asia/Kolkata";
+const SYMBOLS = ["NIFTY", "BANKNIFTY", "SENSEX"];
+const json = (data, status = 200) => new Response(JSON.stringify(data), {
+  status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }
+});
+const safe = (v) => v === undefined || v === null || v === "" ? null : v;
+const num = (...values) => {
+  for (const v of values) { const n = Number(v); if (v !== null && v !== undefined && v !== "" && Number.isFinite(n)) return n; }
+  return null;
+};
+function unwrap(payload) {
+  let x = payload;
+  for (let i = 0; i < 4; i++) {
+    if (!x || typeof x !== "object" || Array.isArray(x)) break;
+    if (x.data && typeof x.data === "object") x = x.data;
+    else if (x.result && typeof x.result === "object") x = x.result;
+    else break;
+  }
+  return x;
+}
+function normalizeQuote(raw, symbol) {
+  const x = unwrap(raw) || {};
+  const q = x.quote || x.item || x;
+  const ltp = num(q.ltp, q.last_price, q.lastPrice, q.close, q.last_traded_price);
+  const previous = num(q.prev_close, q.previous_close, q.previousClose, q.close_price, q.cp);
+  const change = num(q.change, q.net_change, q.netChange) ?? (ltp !== null && previous !== null ? +(ltp - previous).toFixed(2) : null);
+  const changePct = num(q.change_pct, q.change_percent, q.pct_change, q.percentage_change) ??
+    (change !== null && previous ? +(change / previous * 100).toFixed(2) : null);
+  return {
+    symbol: String(q.symbol || q.instrument || symbol).toUpperCase(),
+    exchange: q.exchange || "NSE",
+    ltp, open: num(q.open, q.open_price, q.ohlc?.open),
+    high: num(q.high, q.high_price, q.ohlc?.high),
+    low: num(q.low, q.low_price, q.ohlc?.low),
+    previous_close: previous, change, change_pct: changePct,
+    volume: num(q.volume, q.total_volume, q.vol),
+    as_of: q.timestamp || q.last_trade_time || q.updated_at || null,
+    source: "CA Trader / Upstox"
+  };
+}
+async function caRequest(env, path, init = {}) {
+  if (!env.CA_MCP_TOKEN) throw new Error("CA_MCP_TOKEN is not configured");
+  const headers = new Headers(init.headers || {});
+  headers.set("X-API-Key", env.CA_MCP_TOKEN);
+  headers.set("Accept", "application/json");
+  if (init.body) headers.set("Content-Type", "application/json");
+  const response = await fetch("https://catrader.site" + path, { ...init, headers, signal: AbortSignal.timeout(12000) });
+  const body = await response.text();
+  let parsed; try { parsed = JSON.parse(body); } catch { parsed = { raw: body.slice(0, 500) }; }
+  if (!response.ok) throw new Error("CA Trader returned HTTP " + response.status + ": " + JSON.stringify(parsed).slice(0, 300));
+  return parsed;
+}
+async function getQuote(env, symbol) {
+  const s = String(symbol || "").toUpperCase().replace(/[^A-Z0-9_-]/g, "");
+  if (!SYMBOLS.includes(s)) throw new Error("Supported index symbols: " + SYMBOLS.join(", "));
+  const raw = await caRequest(env, "/api/market/quote/" + encodeURIComponent(s));
+  const quote = normalizeQuote(raw, s);
+  if (quote.ltp === null) throw new Error("CA Trader quote response did not contain a recognised LTP field. Raw response shape: " + JSON.stringify(raw).slice(0, 450));
+  return quote;
+}
+function money(v) { return v === null ? "N/A" : "₹" + Number(v).toLocaleString("en-IN", { maximumFractionDigits: 2 }); }
+function quoteText(q) {
+  return "📊 <b>" + q.symbol + " — " + money(q.ltp) + "</b>\n" +
+    "Open: " + money(q.open) + " | High: " + money(q.high) + " | Low: " + money(q.low) + "\n" +
+    "Prev close: " + money(q.previous_close) + "\n" +
+    "Change: " + (q.change === null ? "N/A" : (q.change > 0 ? "+" : "") + money(q.change)) +
+    " (" + (q.change_pct === null ? "N/A" : (q.change_pct > 0 ? "+" : "") + q.change_pct + "%") + ")\n" +
+    "Volume: " + (q.volume === null ? "N/A" : Number(q.volume).toLocaleString("en-IN")) + "\n" +
+    "Source: " + q.source + (q.as_of ? "\nAs of: " + q.as_of : "") +
+    "\n<i>Read-only data. Verify live market status before acting.</i>";
+}
+async function telegram(env, chatId, text) {
+  if (!env.TELEGRAM_BOT_TOKEN) throw new Error("Telegram bot token is not configured");
+  const r = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendMessage", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ chat_id: chatId, text, parse_mode: "HTML", disable_web_page_preview: true }),
+    signal: AbortSignal.timeout(10000)
+  });
+  const d = await r.json();
+  if (!r.ok || !d.ok) throw new Error(d.description || "Telegram send failed");
+  return d;
+}
+async function geminiSummary(env, prompt) {
+  if (!env.GEMINI_API_KEY) return "AI summary unavailable: GEMINI_API_KEY is not configured.";
+  const model = env.GEMINI_MODEL || "gemini-2.5-flash";
+  const url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + encodeURIComponent(env.GEMINI_API_KEY);
+  const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.2, maxOutputTokens: 700 } }),
+    signal: AbortSignal.timeout(20000) });
+  const d = await r.json();
+  if (!r.ok) throw new Error("Gemini HTTP " + r.status + ": " + JSON.stringify(d).slice(0, 250));
+  return d.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("\n") || "No AI summary returned.";
+}
+async function sendIndexReport(env, label) {
+  if (!env.MIDS_KV) throw new Error("Bind a Cloudflare KV namespace named MIDS_KV to enable scheduled Telegram reports.");
+  const chatId = await env.MIDS_KV.get("telegram_chat_id");
+  if (!chatId) throw new Error("No Telegram chat registered. Send /start to your bot first.");
+  const quotes = await Promise.all(SYMBOLS.map(async s => { try { return await getQuote(env, s); } catch (e) { return { symbol:s, error:e.message }; } }));
+  const quoteBlock = quotes.map(q => q.error ? q.symbol + ": unavailable (" + q.error + ")" :
+    q.symbol + ": LTP " + money(q.ltp) + ", O/H/L " + [q.open,q.high,q.low].map(money).join("/") +
+    ", prev close " + money(q.previous_close) + ", change " + (q.change_pct === null ? "N/A" : q.change_pct + "%")).join("\n");
+  const now = new Date().toLocaleString("en-IN", { timeZone: IST, dateStyle:"medium", timeStyle:"short" });
+  const prompt = "You are a cautious Indian derivatives market analyst. Create a concise " + label +
+    " report using ONLY these supplied index quotes. Do not invent GIFT Nifty, FII/DII, crude, USDINR, VIX, news, option-chain, or global-market data. Clearly label unavailable context. No guaranteed predictions. Options buying only, manual execution only. State that quotes may be previous-close/stale outside market hours.\nAs of " + now + " IST\n" + quoteBlock;
+  let summary;
+  try { summary = await geminiSummary(env, prompt); } catch (e) { summary = "AI summary failed: " + e.message; }
+  const message = "🌅 <b>MIDS " + label.toUpperCase() + " REPORT</b>\n" + now + " IST\n\n<b>Index data</b>\n" +
+    quoteBlock + "\n\n<b>Analyst notes</b>\n" + summary +
+    "\n\n<i>Data gaps are shown, not guessed. This is analysis only, not an order or a guaranteed signal.</i>";
+  await telegram(env, chatId, message.slice(0, 3900));
+}
+function commandText(update) { return update?.message?.text?.trim() || ""; }
+async function handleTelegram(env, update) {
+  const msg = update.message;
+  if (!msg?.chat?.id) return;
+  const chatId = String(msg.chat.id);
+  if (env.MIDS_KV) await env.MIDS_KV.put("telegram_chat_id", chatId);
+  const raw = commandText(update);
+  const [cmd, arg] = raw.split(/\s+/, 2);
+  const c = (cmd || "").toLowerCase().split("@")[0];
+  if (c === "/start" || c === "/help") {
+    await telegram(env, chatId, "🤖 <b>MIDS — Market Intelligence & Decision System</b>\n\n" +
+      "/quote NIFTY — index quote\n/quote BANKNIFTY\n/quote SENSEX\n/options NIFTY — option chain summary\n/setup NIFTY — current recommendation endpoint\n/status — service status\n\n" +
+      "Scheduled reports: 7:30 AM and 8:30 AM IST on weekdays (requires MIDS_KV binding).\nManual trading only. This bot never places orders.");
+    return;
+  }
+  if (c === "/status") {
+    await telegram(env, chatId, "MIDS API: online\nCA Trader token: " + (env.CA_MCP_TOKEN ? "configured" : "missing") +
+      "\nGemini: " + (env.GEMINI_API_KEY ? "configured" : "not configured") +
+      "\nKV: " + (env.MIDS_KV ? "bound" : "not bound") + "\nMode: manual only");
+    return;
+  }
+  if (c === "/quote") {
+    try { await telegram(env, chatId, quoteText(await getQuote(env, arg || "NIFTY"))); }
+    catch (e) { await telegram(env, chatId, "⚠️ Quote unavailable: " + e.message); }
+    return;
+  }
+  if (c === "/options") {
+    const s = String(arg || "NIFTY").toUpperCase();
+    if (!SYMBOLS.includes(s)) { await telegram(env, chatId, "Supported indices: " + SYMBOLS.join(", ")); return; }
+    try {
+      const d = unwrap(await caRequest(env, "/api/options/" + encodeURIComponent(s) + "/chain"));
+      const rows = d.items || d.chain || d.options || [];
+      const pcr = num(d.pcr, d.put_call_ratio);
+      const spot = num(d.spot, d.underlying_ltp, d.ltp);
+      await telegram(env, chatId, "🧮 <b>" + s + " OPTION CHAIN</b>\nSpot: " + money(spot) +
+        "\nPCR: " + (pcr === null ? "N/A" : pcr) + "\nRows received: " + (Array.isArray(rows) ? rows.length : "unknown") +
+        "\nExpiry: " + (d.expiry || "API default") + "\nRaw chain summary only; verify strike/OI fields in CA Trader.");
+    } catch (e) { await telegram(env, chatId, "⚠️ Option chain unavailable: " + e.message); }
+    return;
+  }
+  if (c === "/setup") {
+    const s = String(arg || "NIFTY").toUpperCase();
+    if (!SYMBOLS.includes(s)) { await telegram(env, chatId, "Supported indices: " + SYMBOLS.join(", ")); return; }
+    try {
+      const d = await caRequest(env, "/api/recommendations/" + encodeURIComponent(s));
+      await telegram(env, chatId, "📌 <b>" + s + " SETUP RESPONSE</b>\n<pre>" +
+        JSON.stringify(d, null, 2).slice(0, 2800).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;") +
+        "</pre>\nConfirm entry, stop, target, expiry and option premium before any manual trade.");
+    } catch (e) { await telegram(env, chatId, "⚠️ Setup unavailable: " + e.message); }
+    return;
+  }
+  await telegram(env, chatId, "Unknown command. Send /help for available commands.");
+}
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === "/health") return json({ status:"online", service:"MIDS API", tradingMode:"manual only" });
+    if (request.method === "GET" && url.pathname === "/api/status") return json({
+      service:"MIDS", telegram:!!env.TELEGRAM_BOT_TOKEN, gemini:!!env.GEMINI_API_KEY,
+      caTraderToken:!!env.CA_MCP_TOKEN, kv:!!env.MIDS_KV, tradingMode:"manual only", supportedQuoteSymbols:SYMBOLS
+    });
+    if (request.method === "GET" && url.pathname === "/api/quote") {
+      const supplied = request.headers.get("x-mids-admin") || url.searchParams.get("key") || "";
+      if (!env.MIDS_ADMIN_SECRET || supplied !== env.MIDS_ADMIN_SECRET) return json({ error:"Unauthorized" },401);
+      try { return json(await getQuote(env, url.searchParams.get("symbol") || "NIFTY")); }
+      catch(e) { return json({ error:e.message },502); }
+    }
+    if (request.method === "POST" && url.pathname === "/telegram/webhook") {
+      const secret = request.headers.get("x-telegram-bot-api-secret-token") || "";
+      if (!env.TELEGRAM_WEBHOOK_SECRET || secret !== env.TELEGRAM_WEBHOOK_SECRET) return json({error:"Unauthorized"},401);
+      try { const update = await request.json(); await handleTelegram(env, update); return json({ok:true}); }
+      catch(e) { return json({error:e.message},500); }
+    }
+    return json({ error:"Not found" },404);
+  },
+  async scheduled(event, env, ctx) {
+    const cron = event.cron;
+    const label = cron === "0 2 * * 1-5" ? "7:30 AM IST PRE-MARKET" :
+      cron === "0 3 * * 1-5" ? "8:30 AM IST INDIA OUTLOOK" : "SCHEDULED";
+    ctx.waitUntil(sendIndexReport(env, label));
+  }
+};
