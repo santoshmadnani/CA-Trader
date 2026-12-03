@@ -1,39 +1,38 @@
 # MIDS Cloudflare Worker
 
-This is a separate, read-only intelligence layer for CA Trader. It does not modify or deploy the CA Trader application and it never places orders.
+Separate, read-only intelligence layer for CA Trader. It never places orders and does not modify the CA Trader production application.
 
-## Current implementation
-- Health and configuration status endpoints.
-- Authenticated index quote proxy using CA Trader's documented `/api/market/quote/{instrument}` endpoint (rather than the incomplete MCP `quote` action).
-- Telegram webhook commands: `/start`, `/help`, `/status`, `/quote NIFTY`, `/options NIFTY`, `/setup NIFTY`.
-- Weekday scheduled reports at 07:30 and 08:30 IST (02:00 and 03:00 UTC).
-- Gemini is used only to summarize the supplied facts; the prompt explicitly prohibits inventing missing market inputs.
-- No trading/order endpoints are called.
+## Implemented in this branch
+- Health/configuration status endpoints.
+- Quote proxy through CA Trader's documented `/api/market/quote/{instrument}` route.
+- Telegram commands: `/start`, `/help`, `/status`, `/quote NIFTY`, `/options NIFTY`, `/setup NIFTY`, `/setups NIFTY`, `/backtest NIFTY`.
+- Authenticated read-only HTTP endpoints: `/api/quote`, `/api/options`, `/api/setups`, `/api/backtest`.
+- Weekday report triggers: 07:30 and 08:30 IST (02:00 and 03:00 UTC).
+- Gemini is used only to summarise supplied CA Trader data; missing data is explicitly called unavailable.
+- No broker order, position, funds, deployment or SQL endpoint is called.
 
-## Required Cloudflare configuration
-Keep the existing Worker secrets; do not paste them into source code:
-- `TELEGRAM_BOT_TOKEN`
-- `TELEGRAM_WEBHOOK_SECRET`
-- `CA_MCP_TOKEN` (same value as the CA Trader server's `CA_MCP_TOKEN`)
-- `MIDS_ADMIN_SECRET`
-- `GEMINI_API_KEY` (optional for report wording)
+## Existing Cloudflare configuration inspected
+The `mids-api` Worker already has these secrets configured: `CA_MCP_TOKEN`, `GEMINI_API_KEY`, `MIDS_ADMIN_SECRET`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, and `UPSTOX_ANALYTICS_TOKEN`. Do not copy secrets into source code or share them in chat.
 
-Create a Cloudflare KV namespace and bind it to this Worker with the binding name `MIDS_KV`. The Telegram webhook stores the most recent chat ID after the user sends `/start`; scheduled reports need this binding. Do not use a hard-coded chat ID.
+At the time of inspection, the production Worker had **no bindings and no Cron triggers**. The Worker source in this branch is therefore not yet active in production.
 
-## Worker settings
-Add Cron Triggers (UTC):
-- `0 2 * * 1-5` — 07:30 IST weekdays
-- `0 3 * * 1-5` — 08:30 IST weekdays
-
-Set Telegram webhook to:
-`https://mids-api.santoshmadnani553.workers.dev/telegram/webhook`
-Use Telegram's `secret_token` equal to the existing `TELEGRAM_WEBHOOK_SECRET`.
+## Required Cloudflare dashboard actions
+1. Open Workers & Pages → Workers KV → Create namespace. Name it `MIDS_KV`.
+2. Open `mids-api` → Settings → Bindings → Add binding → KV namespace. Set variable name exactly `MIDS_KV`, select the namespace, and save.
+3. Open `mids-api` → Settings → Trigger events → Cron triggers → Add:
+   - `0 2 * * 1-5` (07:30 IST weekdays)
+   - `0 3 * * 1-5` (08:30 IST weekdays)
+4. Deploy the code from `mids/worker.js` to the existing `mids-api` Worker, preserving the current secrets and adding the KV binding and cron triggers. Do not replace or remove the existing secrets.
+5. Confirm the Telegram webhook still points to `https://mids-api.santoshmadnani553.workers.dev/telegram/webhook` and uses the already configured `TELEGRAM_WEBHOOK_SECRET`. If Telegram commands currently work, do not change the webhook.
 
 ## Endpoints
 - `GET /health`
 - `GET /api/status`
-- `GET /api/quote?symbol=NIFTY` (send `x-mids-admin: MIDS_ADMIN_SECRET`)
+- `GET /api/quote?symbol=NIFTY` (header `x-mids-admin: MIDS_ADMIN_SECRET`)
+- `GET /api/options?symbol=NIFTY` (same header)
+- `GET /api/setups?symbol=NIFTY&limit=8` (same header)
+- `GET /api/backtest?symbol=NIFTY&count=100` (same header)
 - `POST /telegram/webhook` (Telegram secret-token header required)
 
-## Important accuracy limits
-The Worker deliberately does not fabricate FII/DII flows, GIFT Nifty, India VIX, USD/INR, crude, global indices, corporate news, option Greeks, or a trade signal when the upstream response does not provide those values. The current scheduled reports only have the index quotes available from CA Trader. Additional providers/endpoints must be verified and integrated before those report sections can be claimed as live.
+## Accuracy and scope
+The reports currently use index quotes and CA Trader's recorded recommendation history. They do not yet include independently sourced GIFT Nifty, FII/DII flows, crude, USD/INR, India VIX, overseas indices, live news or a fully validated options-buying execution plan. Those fields must not be inferred or invented. Recorded recommendations and historical backtests are not live trade instructions or guarantees of future results.
