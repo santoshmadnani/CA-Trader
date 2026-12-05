@@ -34,7 +34,8 @@ HORIZONS: dict[str, dict[str, Any]] = {
               "hold": "same day-next day"},
 }
 
-WEIGHTS = {"trend": 0.30, "vwap": 0.20, "momentum": 0.25, "structure": 0.25}
+# MA crossover is now a fifth factor; the score is normalized over available weights.
+WEIGHTS = {"trend": 0.24, "vwap": 0.16, "momentum": 0.20, "structure": 0.20, "ma_crossover": 0.20}
 GATE = 35.0
 
 # Tunable rule parameters (per horizon); data/trade_plan_config.json (written by scripts/tune_trade_plans.py) overrides them.
@@ -77,6 +78,18 @@ def _ema_series(vals: list[float], n: int) -> list[float]:
         out.append(e)
     return out
 
+def _sma_series(vals: list[float], n: int) -> list[float | None]:
+    """Rolling simple moving average; unavailable until a full window exists."""
+    out: list[float | None] = [None] * len(vals)
+    rolling = 0.0
+    for i, value in enumerate(vals):
+        rolling += value
+        if i >= n:
+            rolling -= vals[i - n]
+        if i >= n - 1:
+            out[i] = rolling / n
+    return out
+
 
 def _atr_series(h: list[float], l: list[float], c: list[float], n: int = 14) -> list[float]:
     out, prev = [], None
@@ -117,6 +130,10 @@ class Series:
         self.e9 = _ema_series(self.c, 9)
         self.e21 = _ema_series(self.c, 21)
         self.e50 = _ema_series(self.c, 50)
+        # SMA crossover research: calculate on each native timeframe's completed closes.
+        self.sma7 = _sma_series(self.c, 7)
+        self.sma20 = _sma_series(self.c, 20)
+        self.sma50 = _sma_series(self.c, 50)
         self.atr = _atr_series(self.h, self.l, self.c)
         self.rsi = _rsi_series(self.c)
         macd = [a - b for a, b in zip(_ema_series(self.c, 12), _ema_series(self.c, 26))]
@@ -175,6 +192,55 @@ def _clamp(x: float) -> float:
     return max(-100.0, min(100.0, x))
 
 
+def _cross_status(fast: list[float | None], slow: list[float | None], i: int) -> str:
+    if i <= 0 or i >= len(fast) or i >= len(slow):
+        return "NONE"
+    fp, sp, fc, sc = fast[i - 1], slow[i - 1], fast[i], slow[i]
+    if None in (fp, sp, fc, sc):
+        return "NONE"
+    if fp <= sp and fc > sc:
+        return "BULLISH"
+    if fp >= sp and fc < sc:
+        return "BEARISH"
+    return "NONE"
+
+
+def _ma_crossover_snapshot(s: Series | None, i: int) -> dict[str, Any]:
+    """SMA(7/20/50) alignment and crossover events using only bars through index i."""
+    if s is None or i < 49 or i >= len(s):
+        return {"available": False, "timeframe": getattr(s, "tf", None), "score": 0.0,
+                "bias20": 0, "bias50": 0, "alignment": "unavailable",
+                "cross_7_20": "NONE", "cross_7_50": "NONE", "recent_cross": None}
+    a, b, c = s.sma7[i], s.sma20[i], s.sma50[i]
+    if a is None or b is None or c is None:
+        return {"available": False, "timeframe": s.tf, "score": 0.0,
+                "bias20": 0, "bias50": 0, "alignment": "unavailable",
+                "cross_7_20": "NONE", "cross_7_50": "NONE", "recent_cross": None}
+    bias20 = 1 if a > b else -1 if a < b else 0
+    bias50 = 1 if a > c else -1 if a < c else 0
+    cross20 = _cross_status(s.sma7, s.sma20, i)
+    cross50 = _cross_status(s.sma7, s.sma50, i)
+    recent = None
+    # Retain the most recent cross from either reference MA over the last four completed bars.
+    for age in range(0, min(4, i) + 1):
+        j = i - age
+        c20 = _cross_status(s.sma7, s.sma20, j)
+        c50 = _cross_status(s.sma7, s.sma50, j)
+        if c20 != "NONE":
+            recent = {"reference": "SMA20", "direction": c20, "bars_ago": age}
+            break
+        if c50 != "NONE":
+            recent = {"reference": "SMA50", "direction": c50, "bars_ago": age}
+            break
+    alignment = "bullish" if bias20 > 0 and bias50 > 0 else "bearish" if bias20 < 0 and bias50 < 0 else "mixed"
+    score = _clamp(40.0 * bias20 + 40.0 * bias50 +
+                   (20.0 if recent and recent["direction"] == "BULLISH" else
+                    -20.0 if recent and recent["direction"] == "BEARISH" else 0.0))
+    return {"available": True, "timeframe": s.tf, "sma7": round(a, 2), "sma20": round(b, 2), "sma50": round(c, 2),
+            "bias20": bias20, "bias50": bias50, "alignment": alignment, "score": round(score, 1),
+            "cross_7_20": cross20, "cross_7_50": cross50, "recent_cross": recent}
+
+
 def _score(s: Series, i: int) -> dict[str, Any]:
     px, atr = s.c[i], s.atr[i]
     e9, e21, e50 = s.e9[i], s.e21[i], s.e50[i]
@@ -192,14 +258,19 @@ def _score(s: Series, i: int) -> dict[str, Any]:
         structure -= 60
     if len(highs) >= 2 and len(lows) >= 2:
         structure += 40 if (highs[-1] > highs[-2] and lows[-1] > lows[-2]) else -40 if (highs[-1] < highs[-2] and lows[-1] < lows[-2]) else 0
-    scores = {"trend": trend, "vwap": vwap, "momentum": momentum, "structure": _clamp(structure)}
+    ma = _ma_crossover_snapshot(s, i)
+    scores = {"trend": trend, "vwap": vwap, "momentum": momentum, "structure": _clamp(structure),
+              "ma_crossover": float(ma.get("score") or 0.0)}
     w = dict(WEIGHTS)
     if s.tf == "1D":
         w["vwap"] = 0.0
     total = sum(scores[k] * w[k] for k in scores) / (sum(w.values()) or 1)
     return {"total": round(total, 1), "scores": {k: round(v, 1) for k, v in scores.items()},
-            "inputs": {"price": px, "atr": atr, "ema9": e9, "ema21": e21, "ema50": e50, "vwap": s.vwap[i], "rsi": s.rsi[i],
-                       "macd_hist": h, "last_pivot_high": last_hi, "last_pivot_low": last_lo}}
+            "ma_crossover": ma,
+            "inputs": {"price": px, "atr": atr, "ema9": e9, "ema21": e21, "ema50": e50,
+                       "sma7": ma.get("sma7"), "sma20": ma.get("sma20"), "sma50": ma.get("sma50"),
+                       "vwap": s.vwap[i], "rsi": s.rsi[i], "macd_hist": h,
+                       "last_pivot_high": last_hi, "last_pivot_low": last_lo}}
 
 
 TOD_BUCKETS = (("open", (9, 15), (10, 0)), ("morning", (10, 0), (12, 0)), ("midday", (12, 0), (13, 30)), ("late", (13, 30), (23, 59)))
@@ -316,6 +387,13 @@ def build_plan(horizon: str, series: dict[str, Series], at_index: int | None = N
     total = _clamp(sc["total"] + 0.1 * max(-100.0, min(100.0, news_bias)))
     htf = [_htf_bias(series.get(tf), bar_close) for tf in cfg["htf"]]
     htf_sum = sum(h["bias"] for h in htf)
+    ma_current = sc.get("ma_crossover") or _ma_crossover_snapshot(s, i)
+    daily_series = series.get("1D")
+    daily_i = daily_series.last_closed_index(bar_close) if daily_series is not None else -1
+    daily_ma = _ma_crossover_snapshot(daily_series, daily_i) if daily_i >= 0 else {"available": False, "bias20": 0, "alignment": "unavailable"}
+    ma_filter_passed = bool(ma_current.get("available") and daily_ma.get("available") and
+                            ma_current.get("bias20") != 0 and
+                            ma_current.get("bias20") == daily_ma.get("bias20"))
 
     decision, reason = "NO_TRADE", ""
     up_ok = all(h["bias"] > 0 for h in htf) if prm["strict_htf"] else (htf_sum > 0 or (htf_sum == 0 and all(h["bias"] >= 0 for h in htf)))
@@ -326,6 +404,14 @@ def build_plan(horizon: str, series: dict[str, Series], at_index: int | None = N
         decision, reason = ("SELL", "") if dn_ok else ("NO_TRADE", "higher timeframes do not confirm the short side")
     else:
         reason = f"score {total:+.0f} is inside the ±{gate:.0f} no-trade band"
+
+    # Research-backed filter: the 15m swing plan must agree with the previous completed
+    # daily SMA7/SMA20 regime. SMA50 remains a scored confluence, not a hard requirement.
+    if horizon == "swing" and decision in ("BUY", "SELL"):
+        want = 1 if decision == "BUY" else -1
+        if not ma_current.get("available") or ma_current.get("bias20") != want or not daily_ma.get("available") or daily_ma.get("bias20") != want:
+            decision = "NO_TRADE"
+            reason = "15m SMA7/SMA20 and the previous completed daily SMA7/SMA20 do not confirm the same direction"
 
     end = _session_end(t, mcx)
     tf_step = timedelta(minutes=TF_MIN[cfg["tf"]])
@@ -338,6 +424,13 @@ def build_plan(horizon: str, series: dict[str, Series], at_index: int | None = N
         "decision": decision, "score": round(total, 1), "gate": gate, "factors": sc["scores"], "inputs": sc["inputs"],
         "context": bar_context(s, i),
         "higher_timeframes": htf, "as_of": t.isoformat(), "reason": reason,
+        "ma_crossover": {
+            "timeframe": ma_current,
+            "daily_confirmation": daily_ma,
+            "filter_applied": horizon == "swing",
+            "filter_passed": ma_filter_passed if horizon == "swing" else None,
+            "rule": "For swing BUY/SELL, 15m SMA7/SMA20 must agree with the previous completed daily SMA7/SMA20; SMA50 is a supporting score."
+        },
         # the arithmetic behind the score, so the screen can show it line by line
         "raw_score": sc["total"], "news_bias": round(max(-100.0, min(100.0, news_bias)), 1),
         "news_points": round(0.1 * max(-100.0, min(100.0, news_bias)), 2),
