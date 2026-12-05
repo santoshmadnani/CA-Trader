@@ -31,6 +31,8 @@ def weekly_expiry(d:date,trading:set[date])->date:
     days=(1-d.weekday())%7
     target=d+timedelta(days=days)
     if target in trading: return target
+    # Do not mistake the end of the downloaded sample for an exchange holiday.
+    if trading and target>max(trading): return target
     before=[x for x in trading if d<=x<target]
     return max(before) if before else target
 
@@ -317,8 +319,9 @@ def main():
       "api_calls":len(needed)*2,"cache_dir":str(CACHE),"elapsed_seconds":round(time.time()-t0,1)}
     Path(a.report).write_text(json.dumps(report,indent=2,default=str),encoding="utf-8")
     summary={"generated_utc":report["generated_utc"],"sample_sessions":len(x),"first_date":str(dates[0]),"last_date":str(dates[-1]),
-      "unique_chain_keys":len(needed),"api_calls":len(needed)*2,"variants":variants,"elapsed_seconds":report["elapsed_seconds"],
-      "caveats":report["caveats"]}
+      "unique_chain_keys":len(needed),"api_calls":len(needed)*2,"variants":variants,
+      "sample_trade_examples":{k:(v[:2]+v[-2:] if len(v)>4 else v) for k,v in all_trades.items()},
+      "elapsed_seconds":report["elapsed_seconds"],"caveats":report["caveats"]}
     print("MIDS_NSE_OPTIONS_SUMMARY_BEGIN",flush=True)
     print(json.dumps(summary,separators=(",",":"),default=str),flush=True)
     print("MIDS_NSE_OPTIONS_SUMMARY_END",flush=True)
