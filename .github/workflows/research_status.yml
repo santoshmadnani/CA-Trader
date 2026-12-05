@@ -1,0 +1,27 @@
+name: Read isolated research progress
+
+on:
+  pull_request:
+    branches: [CA-Trader-Bifurcated]
+    paths:
+      - ".github/workflows/research_status.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  status:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read temporary Oracle research log (read-only)
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.ORACLE_HOST }}
+          username: ubuntu
+          key: ${{ secrets.ORACLE_SSH_KEY }}
+          command_timeout: 2m
+          script: |
+            echo "--- temporary research files ---"
+            ls -lh /tmp/mids_research* /tmp/mids-research 2>/dev/null || true
+            echo "--- research log tail ---"
+            tail -n 80 /tmp/mids_research_run.log 2>/dev/null || echo "Log not created yet."
