@@ -58,6 +58,32 @@ def features(d):
     x["vwap_valid"]=x.session_vol>0
     return x.replace([np.inf,-np.inf],np.nan)
 
+def daily_sr_context(daily):
+    """For each session, expose only levels confirmed and retested before that session starts."""
+    import numpy as np
+    n=len(daily); sup=np.full(n,np.nan); res=np.full(n,np.nan)
+    lows=daily.low.to_numpy(float); highs=daily.high.to_numpy(float); closes=daily.close.to_numpy(float)
+    for day in range(8,n):
+        known=day-1
+        floor=max(2,known-100)
+        candidates_s=[]; candidates_r=[]
+        for j in range(floor,known-2):
+            # Pivot j is confirmed only after j+3, and the known data ends at day-1.
+            if j+3>known: continue
+            if lows[j] <= min(lows[j-3:j]) and lows[j] < min(lows[j+1:j+4]):
+                level=lows[j]; a=lows[j+4:day]; b=highs[j+4:day]
+                tol=max(level*0.002,1.0)
+                touches=int(((a<=level+tol)&(b>=level-tol)).sum())
+                if touches>=3 and level<closes[known]: candidates_s.append((level,touches))
+            if highs[j] >= max(highs[j-3:j]) and highs[j] > max(highs[j+1:j+4]):
+                level=highs[j]; a=lows[j+4:day]; b=highs[j+4:day]
+                tol=max(level*0.002,1.0)
+                touches=int(((a<=level+tol)&(b>=level-tol)).sum())
+                if touches>=3 and level>closes[known]: candidates_r.append((level,touches))
+        if candidates_s: sup[day]=max(candidates_s,key=lambda z:z[0])[0]
+        if candidates_r: res[day]=min(candidates_r,key=lambda z:z[0])[0]
+    return sup,res
+
 def add_daily_context(intra, daily):
     import pandas as pd
     d=daily.copy()
@@ -70,10 +96,18 @@ def add_daily_context(intra, daily):
     d["daily_bull"]=(d.sma7_prev>d.sma20_prev)&(d.sma7_prev>d.sma50_prev)
     d["daily_bear"]=(d.sma7_prev<d.sma20_prev)&(d.sma7_prev<d.sma50_prev)
     d["daily_atr"]=(d.high-d.low).rolling(14,min_periods=14).mean().shift(1)
-    # The daily context available during session t is yesterday's completed daily bar.
-    d["ctx_date"]=d.timestamp.dt.date.shift(1)
-    cols=["ctx_date","sma7_prev","sma20_prev","sma50_prev","daily_bull","daily_bear","daily_atr","open","high","low","close"]
-    ctx=d[cols].dropna(subset=["ctx_date"]).rename(columns={"open":"prev_day_open","high":"prev_day_high","low":"prev_day_low","close":"prev_day_close"})
+    # Causal, retested daily swing levels as of the previous completed session.
+    sup, res = daily_sr_context(d)
+    d["support_level"]=sup
+    d["resistance_level"]=res
+    d["ctx_date"]=d.timestamp.dt.date
+    d["prev_day_open"]=d.open.shift(1)
+    d["prev_day_high"]=d.high.shift(1)
+    d["prev_day_low"]=d.low.shift(1)
+    d["prev_day_close"]=d.close.shift(1)
+    cols=["ctx_date","sma7_prev","sma20_prev","sma50_prev","daily_bull","daily_bear","daily_atr",
+          "prev_day_open","prev_day_high","prev_day_low","prev_day_close","support_level","resistance_level"]
+    ctx=d[cols].dropna(subset=["ctx_date"])
     x=intra.copy()
     x["session_date"]=x.timestamp.dt.date
     x=x.merge(ctx,left_on="session_date",right_on="ctx_date",how="left")
@@ -140,8 +174,10 @@ def signals(x, family, cfg):
         long=bull&(e9>e21)&(e21>e50)&(r>=cfg["rsi"])&(rs>0)&(ax>=cfg["adx"])&(c>hi20)
         short=bear&(e9<e21)&(e21<e50)&(r<=100-cfg["rsi"])&(rs<0)&(ax>=cfg["adx"])&(c<lo20)
         # Avoid entries when an already-visible prior-day extreme is directly in front of price.
-        long &= (x.prev_day_high.to_numpy(float)-c)>0.25*a
-        short &= (c-x.prev_day_low.to_numpy(float))>0.25*a
+        resdist=x.resistance_level.to_numpy(float)-c
+        supdist=c-x.support_level.to_numpy(float)
+        long &= (~np.isfinite(resdist)) | (resdist>0.5*a)
+        short &= (~np.isfinite(supdist)) | (supdist>0.5*a)
         s[1:]=np.where(long[1:]&~long[:-1],1,np.where(short[1:]&~short[:-1],-1,0))
     return s
 
@@ -158,6 +194,22 @@ def replay(x, sig, start, end, cfg, cost):
         if ent>=n or dates[ent]!=dates[k]: continue
         side=int(sig[k]); price=op[ent]; risk=max(atr[k]*cfg["sl"],0.05)
         stop=price-side*risk; target=price+side*risk*cfg["rr"]
+        # Use a prior, confirmed 3+ touch swing level when it produces a viable, bounded stop.
+        support=float(x.support_level.iloc[k]) if "support_level" in x and pd.notna(x.support_level.iloc[k]) else float("nan")
+        resistance=float(x.resistance_level.iloc[k]) if "resistance_level" in x and pd.notna(x.resistance_level.iloc[k]) else float("nan")
+        pad=max(0.12*atr[k],1.0)
+        if side==1 and math.isfinite(support) and support<price:
+            candidate=support-pad; level_risk=price-candidate
+            if 0.25*atr[k] <= level_risk <= 2.0*atr[k]: stop=candidate; risk=level_risk
+        elif side==-1 and math.isfinite(resistance) and resistance>price:
+            candidate=resistance+pad; level_risk=candidate-price
+            if 0.25*atr[k] <= level_risk <= 2.0*atr[k]: stop=candidate; risk=level_risk
+        if side==1 and math.isfinite(resistance) and resistance>price:
+            candidate=resistance-pad
+            if candidate>price+0.6*risk: target=candidate
+        elif side==-1 and math.isfinite(support) and support<price:
+            candidate=support+pad
+            if candidate<price-0.6*risk: target=candidate
         finish=min(last[dates[ent]],ent+cfg["hold"],end)
         ex=cl[finish]; exi=finish; why="session_end" if finish==last[dates[ent]] else "time"
         for j in range(ent,finish+1):
