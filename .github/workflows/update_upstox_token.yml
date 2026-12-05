@@ -1,0 +1,97 @@
+name: Update Upstox access token on Oracle
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_update:
+        description: "Confirm updating UPSTOX_ACCESS_TOKEN in the Oracle CA Trader .env and restarting CA Trader"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  update-upstox-token:
+    if: ${{ inputs.confirm_update == true }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Update Upstox token safely and verify CA Trader
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          UPSTOX_ACCESS_TOKEN: ${{ secrets.UPSTOX_ACCESS_TOKEN }}
+        with:
+          host: ${{ secrets.ORACLE_HOST }}
+          username: ubuntu
+          key: ${{ secrets.ORACLE_SSH_KEY }}
+          envs: UPSTOX_ACCESS_TOKEN
+          command_timeout: 5m
+          script: |
+            set -eu
+            cd /home/ubuntu/CA-Trader
+            test -f .env || { echo "[ERROR] .env file not found"; exit 1; }
+            test -n "${UPSTOX_ACCESS_TOKEN:-}" || { echo "[ERROR] UPSTOX_ACCESS_TOKEN repository secret is empty or unavailable"; exit 1; }
+
+            export UPSTOX_ACCESS_TOKEN
+            BACKUP=".env.upstox-backup-$(date +%Y%m%d%H%M%S)"
+            cp -p .env "$BACKUP"
+            chmod 600 "$BACKUP"
+
+            if ! /usr/bin/python3 - <<'PY'
+            import os, pathlib, stat, tempfile
+            p = pathlib.Path(".env")
+            token = os.environ.get("UPSTOX_ACCESS_TOKEN", "")
+            if not token or any(c in token for c in "\\r\\n\\0"):
+                raise SystemExit("[ERROR] Token is empty or contains an unsupported newline/NUL")
+            lines = [
+                line for line in p.read_text().splitlines()
+                if not line.lstrip().startswith(("UPSTOX_ACCESS_TOKEN=", "export UPSTOX_ACCESS_TOKEN="))
+            ]
+            escaped = token.replace("\\\\", "\\\\\\\\").replace('"', '\\"')
+            lines.append('UPSTOX_ACCESS_TOKEN="' + escaped + '"')
+            data = "\\n".join(lines) + "\\n"
+            mode = stat.S_IMODE(p.stat().st_mode)
+            fd, tmp = tempfile.mkstemp(prefix=".env.upstox.", dir=str(p.parent))
+            try:
+                with os.fdopen(fd, "w") as f:
+                    f.write(data)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.chmod(tmp, mode)
+                os.replace(tmp, p)
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            print("[OK] Upstox access token written; value not displayed.")
+            PY
+            then
+              cp -p "$BACKUP" .env
+              rm -f "$BACKUP"
+              exit 1
+            fi
+
+            sudo -n systemctl restart catrader
+            echo ">>> WAITING UP TO 120 SECONDS FOR CA TRADER HEALTH <<<"
+            HEALTH_OK=0
+            for i in $(seq 1 60); do
+              if sudo -n systemctl is-active --quiet catrader && curl -s -f http://127.0.0.1:8000/health >/dev/null; then
+                echo ">>> LOCAL HEALTH CHECK PASSED (attempt $i) <<<"
+                HEALTH_OK=1
+                break
+              fi
+              sleep 2
+            done
+
+            if [ "$HEALTH_OK" -eq 1 ]; then
+              echo "[OK] CA Trader restarted and health check passed."
+              rm -f "$BACKUP"
+            else
+              echo "[ERROR] Health check timed out; recent service logs follow."
+              sudo -n journalctl -u catrader -n 40 --no-pager || true
+              echo "[ROLLBACK] Restoring previous .env and restarting CA Trader."
+              cp -p "$BACKUP" .env
+              sudo -n systemctl restart catrader || true
+              rm -f "$BACKUP"
+              exit 1
+            fi
