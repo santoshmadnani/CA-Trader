@@ -1,8 +1,8 @@
 name: Isolated NIFTY 5m and 15m research sweep
 
 on:
-  push:
-    branches: [mids-integration]
+  pull_request:
+    branches: [CA-Trader-Bifurcated]
     paths:
       - "scripts/research_sweep.py"
       - ".github/workflows/research_sweep.yml"
