@@ -59,6 +59,28 @@ async function caRequest(env, path, init = {}) {
   if (!response.ok) throw new Error("CA Trader returned HTTP " + response.status + ": " + JSON.stringify(parsed).slice(0, 300));
   return parsed;
 }
+async function getOptionChain(env, symbol, expiry = null) {
+  const s = String(symbol || "").toUpperCase().replace(/[^A-Z0-9_-]/g, "");
+  if (!SYMBOLS.includes(s)) throw new Error("Supported index symbols: " + SYMBOLS.join(", "));
+  // The direct /api/options routes require a browser login session. The authenticated
+  // machine-to-machine endpoint accepts CA_MCP_TOKEN and dispatches to the same Upstox chain.
+  const raw = await caRequest(env, "/api/mcp/query", {
+    method: "POST",
+    body: JSON.stringify({
+      query: "Fetch the live option chain for " + s,
+      action: "options",
+      symbol: s,
+      params: expiry ? { expiry } : {}
+    })
+  });
+  if (raw && raw.success === false) {
+    throw new Error(raw.summary || raw.data?.error || "CA Trader option-chain request failed");
+  }
+  const data = unwrap(raw);
+  if (!data || typeof data !== "object") throw new Error("CA Trader returned an invalid option-chain response");
+  if (data.error) throw new Error(String(data.error));
+  return data;
+}
 async function getQuote(env, symbol) {
   const s = String(symbol || "").toUpperCase().replace(/[^A-Z0-9_-]/g, "");
   if (!SYMBOLS.includes(s)) throw new Error("Supported index symbols: " + SYMBOLS.join(", "));
@@ -163,7 +185,7 @@ async function handleTelegram(env, update) {
     const s = String(arg || "NIFTY").toUpperCase();
     if (!SYMBOLS.includes(s)) { await telegram(env, chatId, "Supported indices: " + SYMBOLS.join(", ")); return; }
     try {
-      const d = unwrap(await caRequest(env, "/api/options/" + encodeURIComponent(s)));
+      const d = await getOptionChain(env, s);
       // CA Trader returns { spot, expiry, pcr, strikes:[{strike,call,put}] }.
       const rows = Array.isArray(d.strikes) ? d.strikes :
         (Array.isArray(d.items) ? d.items : Array.isArray(d.chain) ? d.chain : Array.isArray(d.options) ? d.options : []);
@@ -231,7 +253,7 @@ export default {
       try {
         if (url.pathname === "/api/quote") return json(await getQuote(env, symbol));
         if (!SYMBOLS.includes(String(symbol).toUpperCase())) return json({error:"Supported index symbols: " + SYMBOLS.join(", ")},400);
-        if (url.pathname === "/api/options") return json(await caRequest(env, "/api/options/" + encodeURIComponent(symbol.toUpperCase()) + "/chain"));
+        if (url.pathname === "/api/options") return json(await getOptionChain(env, symbol));
         if (url.pathname === "/api/setups") return json(await getRecommendationHistory(env, symbol, Number(url.searchParams.get("limit") || 8)));
         if (url.pathname === "/api/backtest") return json(await getBacktest(env, symbol, Number(url.searchParams.get("count") || 100)));
       } catch(e) { return json({ error:e.message },502); }
