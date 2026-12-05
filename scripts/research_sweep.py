@@ -101,42 +101,63 @@ def signal_for(df, cfg):
     return sig
 
 def backtest(df, sig, lo, hi, cfg, cost):
-    # Signal uses a completed bar; entry is the next bar open. If SL and TP touch in one bar, SL wins.
+    """Point-in-time replay. Entries and exits are constrained to one exchange session."""
     trades=[]; i=max(lo, 55); hi=min(hi, len(df)-1); next_free=i
     opens=df.open.to_numpy(float); highs=df.high.to_numpy(float); lows=df.low.to_numpy(float)
     closes=df.close.to_numpy(float); atrs=df.atr.to_numpy(float)
+    # Index candles are timestamped at bar open in Asia/Kolkata. Precompute last bar per session.
+    session_dates=[pd.Timestamp(t).date() for t in df.timestamp]
+    session_last={}
+    for idx, day in enumerate(session_dates):
+        session_last[day]=idx
     for k in range(i, hi-1):
-        if k < next_free or sig[k] == 0 or not math.isfinite(atrs[k]) or atrs[k] <= 0: continue
-        side=int(sig[k]); entry_i=k+1; entry=opens[entry_i]
+        if k < next_free or sig[k] == 0 or not math.isfinite(atrs[k]) or atrs[k] <= 0:
+            continue
+        side=int(sig[k]); entry_i=k+1
+        # Do not let a signal on the final bar of one session fill at the next session's open.
+        if session_dates[entry_i] != session_dates[k]:
+            continue
+        entry=opens[entry_i]
         risk=max(atrs[k]*cfg["sl_atr"], 0.05)
         stop=entry-side*risk; target=entry+side*risk*cfg["rr"]
-        last=min(hi-1, entry_i+cfg["hold"])
-        exit_px=closes[last]; exit_i=last; reason="time"
+        session_end=min(hi-1, session_last[session_dates[entry_i]])
+        hold_end=min(hi-1, entry_i+cfg["hold"])
+        last=min(session_end, hold_end)
+        exit_px=closes[last]; exit_i=last
+        reason="session_end" if session_end < hold_end else "time"
         for j in range(entry_i,last+1):
             stop_hit = lows[j] <= stop if side==1 else highs[j] >= stop
             target_hit = highs[j] >= target if side==1 else lows[j] <= target
+            # Conservative same-candle ordering: stop is assumed before target.
             if stop_hit:
                 exit_px=stop; exit_i=j; reason="stop"; break
             if target_hit:
                 exit_px=target; exit_i=j; reason="target"; break
         gross=side*(exit_px-entry); net=gross-cost
+        holding_bars=exit_i-entry_i+1
         trades.append({"entry_time":str(df.timestamp.iloc[entry_i]),"exit_time":str(df.timestamp.iloc[exit_i]),
                        "side":"LONG" if side==1 else "SHORT","entry":round(float(entry),2),
                        "exit":round(float(exit_px),2),"gross_points":round(float(gross),2),
-                       "net_points":round(float(net),2),"r":round(float(net/risk),3),"reason":reason})
+                       "net_points":round(float(net),2),"r":round(float(net/risk),3),
+                       "holding_bars":holding_bars,"reason":reason})
         next_free=exit_i+1
-    if not trades: return {"trades":0,"win_pct":None,"expectancy_r":None,"expectancy_points":None,"profit_factor":None,"max_drawdown_r":None}
+    if not trades:
+        return {"trades":0,"win_pct":None,"expectancy_r":None,"expectancy_points":None,
+                "profit_factor":None,"max_drawdown_r":None,"avg_holding_bars":None,
+                "session_end_exits":0,"overnight_trades":0}
     vals=[t["r"] for t in trades]; pts=[t["net_points"] for t in trades]
     wins=sum(v>0 for v in vals); gains=sum(v for v in vals if v>0); losses=-sum(v for v in vals if v<0)
     eq=[]; run=0.0
     for v in vals: run+=v; eq.append(run)
     peak=-1e99; dd=0.0
     for v in eq: peak=max(peak,v); dd=min(dd,v-peak)
+    overnight=sum(1 for t in trades if pd.Timestamp(t["entry_time"]).date()!=pd.Timestamp(t["exit_time"]).date())
     return {"trades":len(trades),"win_pct":round(100*wins/len(trades),2),
             "expectancy_r":round(sum(vals)/len(vals),4),"expectancy_points":round(sum(pts)/len(pts),2),
             "profit_factor":round(gains/losses,3) if losses else None,"max_drawdown_r":round(dd,2),
-            "avg_holding_bars":round(sum((pd.Timestamp(t["exit_time"])-pd.Timestamp(t["entry_time"])).total_seconds() for t in trades)/max(1,len(trades))/60/(5 if "5m" in cfg.get("tf","") else 15),1),
-            "trade_sample":trades[:3]}
+            "avg_holding_bars":round(sum(t["holding_bars"] for t in trades)/len(trades),2),
+            "session_end_exits":sum(t["reason"]=="session_end" for t in trades),
+            "overnight_trades":overnight,"trade_sample":trades[:3]}
 
 def configs(tf):
     out=[]
@@ -208,13 +229,24 @@ def main():
             all_results.append({"config":cfg,"train":train,"unseen_test":test})
         eligible=[r for r in all_results if r["train"]["trades"]>=15 and r["train"]["expectancy_r"] is not None]
         selected=sorted(eligible,key=lambda r:r["train"]["expectancy_r"],reverse=True)[:10]
-        exploratory=sorted([r for r in all_results if r["unseen_test"]["trades"]>=5 and r["unseen_test"]["expectancy_r"] is not None],
+        exploratory=sorted([r for r in all_results if r["unseen_test"]["trades"]>=20 and r["unseen_test"]["expectancy_r"] is not None],
                            key=lambda r:r["unseen_test"]["expectancy_r"],reverse=True)[:5]
+        # Cost sensitivity is evaluated only on candidates selected from training data, never by holdout ranking.
+        cost_sensitivity=[]
+        for row in selected:
+            cfg=row["config"]; sig=signal_for(df,cfg)
+            sensitivity={}
+            for friction in sorted(set([args.cost_points, args.cost_points+2.0, args.cost_points+4.0])):
+                sensitivity[str(round(friction,2))]=backtest(df,sig,split,len(df)-1,cfg,friction)
+            cost_sensitivity.append({"config":cfg,"unseen_cost_sensitivity":sensitivity})
         report["timeframes"][tf]={
           "candles":len(df),"first_ist":str(df.timestamp.iloc[0]),"last_ist":str(df.timestamp.iloc[-1]),
-          "split":"First 70% train / last 30% unseen chronological holdout","configurations_tested":len(all_results),
+          "split":"First 70% train / last 30% unseen chronological holdout",
+          "session_policy":"No overnight positions; no entry if next candle is a different session; any open position exits at session's last candle",
+          "configurations_tested":len(all_results),
           "train_selected_top10_with_unseen_results":selected,
-          "unseen_top5_exploratory_not_for_selection":exploratory}
+          "cost_sensitivity_for_train_selected_top10":cost_sensitivity,
+          "unseen_top5_exploratory_min20_trades_not_for_selection":exploratory}
         print(f"READY {tf}: candles={len(df)} variants={len(all_results)} split={split}/{len(df)-split}",flush=True)
     report["elapsed_seconds"]=round(time.time()-t0,1)
     Path(args.report).write_text(json.dumps(report,indent=2,default=str),encoding="utf-8")
