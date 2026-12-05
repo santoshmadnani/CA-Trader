@@ -182,7 +182,7 @@ def signals(x, family, cfg):
     return s
 
 def replay(x, sig, start, end, cfg, cost):
-    import pandas as pd
+    import pandas as pd, numpy as np
     n=len(x); end=min(end,n-1); i=max(start,60); free=i; trades=[]
     op=x.open.to_numpy(float); hi=x.high.to_numpy(float); lo=x.low.to_numpy(float); cl=x.close.to_numpy(float); atr=x.atr.to_numpy(float)
     dates=x.session_date.to_numpy()
