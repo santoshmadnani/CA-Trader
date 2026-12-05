@@ -65,7 +65,7 @@ def daily_sr_context(daily):
     lows=daily.low.to_numpy(float); highs=daily.high.to_numpy(float); closes=daily.close.to_numpy(float)
     for day in range(8,n):
         known=day-1
-        floor=max(2,known-100)
+        floor=max(3,known-100)
         candidates_s=[]; candidates_r=[]
         for j in range(floor,known-2):
             # Pivot j is confirmed only after j+3, and the known data ends at day-1.
