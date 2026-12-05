@@ -19678,7 +19678,7 @@ def build_ai_market_context(root: str, hist_date: str | None = None) -> dict[str
         ctx["trade_plans"] = {"market_open": sig.get("market_open"), "note": "Primary, time-bound plans (these supersede signal_model for trade calls)",
                               "plans": [{k: p.get(k) for k in ("label", "timeframe", "decision", "expired", "score", "gate", "reason", "entry_low", "entry_high",
                                                               "stop_loss", "target_1", "target_2", "valid_until", "instructions", "option", "track_record",
-                                                              "higher_timeframes")} for p in sig.get("plans") or []],
+                                                              "forward", "confidence", "edge", "ma_crossover", "higher_timeframes")} for p in sig.get("plans") or []],
                               "news_bias": sig.get("news")}
     except Exception as exc:
         ctx["trade_plans"] = {"error": safe_text(exc)}
