@@ -924,6 +924,11 @@ def register_mcp(app: FastAPI, core: ModuleType) -> None:
             return Response(status_code=202)
         return JSONResponse(reply, headers={"Cache-Control": "no-store"})
 
+    @app.get("/mcp/chatgpt", include_in_schema=False)
+    async def mcp_chatgpt_get() -> Response:
+        # This read-only connector supports JSON-RPC over POST, not server-sent events.
+        return Response(status_code=405, headers={"Allow": "POST"})
+
     @app.post("/mcp/{token}", include_in_schema=False)
     async def mcp_post(token: str, request: Request) -> Response:
         if not _authorized(token):
