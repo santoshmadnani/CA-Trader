@@ -163,7 +163,7 @@ async function handleTelegram(env, update) {
     const s = String(arg || "NIFTY").toUpperCase();
     if (!SYMBOLS.includes(s)) { await telegram(env, chatId, "Supported indices: " + SYMBOLS.join(", ")); return; }
     try {
-      const d = unwrap(await caRequest(env, "/api/options/" + encodeURIComponent(s) + "/chain"));
+      const d = unwrap(await caRequest(env, "/api/options/" + encodeURIComponent(s)));
       // CA Trader returns { spot, expiry, pcr, strikes:[{strike,call,put}] }.
       const rows = Array.isArray(d.strikes) ? d.strikes :
         (Array.isArray(d.items) ? d.items : Array.isArray(d.chain) ? d.chain : Array.isArray(d.options) ? d.options : []);
