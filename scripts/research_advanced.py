@@ -344,7 +344,12 @@ def main():
     daily=frame(A.UPSTOX.candles_v3("NIFTY","1D",a.days))
     five=frame(A.UPSTOX.candles_v3("NIFTY","5m",a.days))
     fifteen=frame(A.UPSTOX.candles_v3("NIFTY","15m",a.days))
-    if min(len(daily),len(five),len(fifteen))<500: raise RuntimeError("Insufficient history returned for all requested intervals")
+    print("FETCH_COUNTS daily=%d first=%s last=%s | 5m=%d first=%s last=%s | 15m=%d first=%s last=%s" % (
+        len(daily), str(daily.timestamp.iloc[0]) if len(daily) else "NA", str(daily.timestamp.iloc[-1]) if len(daily) else "NA",
+        len(five), str(five.timestamp.iloc[0]) if len(five) else "NA", str(five.timestamp.iloc[-1]) if len(five) else "NA",
+        len(fifteen), str(fifteen.timestamp.iloc[0]) if len(fifteen) else "NA", str(fifteen.timestamp.iloc[-1]) if len(fifteen) else "NA"), flush=True)
+    if len(daily)<100 or len(five)<500 or len(fifteen)<500:
+        raise RuntimeError("Insufficient history returned: need daily>=100, 5m>=500, 15m>=500")
     # Add daily features / session context with one completed daily candle of lag.
     daily_ma=ma_cross_study(daily,a.cost)
     gap=gap_study(daily,five)
