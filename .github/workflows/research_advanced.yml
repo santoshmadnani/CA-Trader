@@ -43,5 +43,5 @@ jobs:
             LOG="/tmp/mids_advanced_${RUN_ID}.log"
             REPORT="/tmp/mids_advanced_${RUN_ID}.json"
             trap 'rm -f /tmp/mids-advanced/research_advanced.py; rmdir /tmp/mids-advanced 2>/dev/null || true' EXIT
-            /home/ubuntu/venv/bin/python /tmp/mids-advanced/research_advanced.py --days 730 --cost 2.0 --report "$REPORT" > "$LOG" 2>&1 || { tail -n 160 "$LOG"; exit 1; }
+            /home/ubuntu/venv/bin/python /tmp/mids-advanced/research_advanced.py --days 1798 --cost 2.0 --report "$REPORT" > "$LOG" 2>&1 || { tail -n 160 "$LOG"; exit 1; }
             tail -n 120 "$LOG"
