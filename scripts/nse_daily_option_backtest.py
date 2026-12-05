@@ -324,7 +324,7 @@ def main():
                     key=f"{name}|{'OI' if oi_filter else 'NO_OI'}|{money}|{'NO_EXPIRY_DAY' if skip_expiry else 'ALLOW_EXPIRY_DAY'}"
                     metrics,trades=run_variant(x,sig,chain_map,oi_filter,money,skip_expiry)
                     variants[key]=metrics; all_trades[key]=trades
-                    print(f"RESULT {key} trades={metrics['trades']} win={metrics['win_rate_pct']} net={metrics['net_pnl_inr']} PF={metrics['profit_factor']} ambiguous={metrics.get('ambiguous_both_hit_trades',0)}",flush=True)
+                    print(f"RESULT {key} trades={metrics['trades']} win={metrics['win_rate_pct']} net={metrics['net_pnl_inr']} roi={metrics.get('return_pct')} PF={metrics['profit_factor']} DD={metrics.get('max_drawdown_inr')} both={metrics.get('ambiguous_both_hit_trades',0)} target_first_win={metrics.get('target_first_upper_bound_win_rate_pct')} target_first_net={metrics.get('target_first_upper_bound_net_pnl_inr')} skipped_expiry={metrics['skipped'].get('expiry_day_skipped',0)}",flush=True)
     report={"generated_utc":datetime.now(timezone.utc).isoformat(),"instrument":"NIFTY index options",
       "source":"NSE historical contract-wise daily option OHLCV and OI endpoint; Upstox historical NIFTY daily candles",
       "sample_sessions":len(x),"first_date":str(dates[0]),"last_date":str(dates[-1]),
@@ -342,7 +342,6 @@ def main():
     Path(a.report).write_text(json.dumps(report,indent=2,default=str),encoding="utf-8")
     summary={"generated_utc":report["generated_utc"],"sample_sessions":len(x),"first_date":str(dates[0]),"last_date":str(dates[-1]),
       "unique_chain_keys":len(needed),"api_calls":len(needed)*2,"variants":variants,
-      "sample_trade_examples":{k:(v[:2]+v[-2:] if len(v)>4 else v) for k,v in all_trades.items()},
       "elapsed_seconds":report["elapsed_seconds"],"caveats":report["caveats"]}
     print("MIDS_NSE_OPTIONS_SUMMARY_BEGIN",flush=True)
     print(json.dumps(summary,separators=(",",":"),default=str),flush=True)
