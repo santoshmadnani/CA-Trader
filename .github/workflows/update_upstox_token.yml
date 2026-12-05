@@ -42,15 +42,15 @@ jobs:
             import os, pathlib, stat, tempfile
             p = pathlib.Path(".env")
             token = os.environ.get("UPSTOX_ACCESS_TOKEN", "")
-            if not token or any(c in token for c in "\\r\\n\\0"):
+            if not token or any(c in token for c in "\r\n\0"):
                 raise SystemExit("[ERROR] Token is empty or contains an unsupported newline/NUL")
             lines = [
                 line for line in p.read_text().splitlines()
                 if not line.lstrip().startswith(("UPSTOX_ACCESS_TOKEN=", "export UPSTOX_ACCESS_TOKEN="))
             ]
-            escaped = token.replace("\\\\", "\\\\\\\\").replace('"', '\\"')
+            escaped = token.replace("\\", "\\\\").replace('"', '\\"')
             lines.append('UPSTOX_ACCESS_TOKEN="' + escaped + '"')
-            data = "\\n".join(lines) + "\\n"
+            data = "\n".join(lines) + "\n"
             mode = stat.S_IMODE(p.stat().st_mode)
             fd, tmp = tempfile.mkstemp(prefix=".env.upstox.", dir=str(p.parent))
             try:
