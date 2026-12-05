@@ -18,9 +18,9 @@ jobs:
       - name: Copy isolated runner to Oracle
         uses: appleboy/scp-action@v0.1.7
         with:
-          host: \${{ secrets.ORACLE_HOST }}
+          host: ${{ secrets.ORACLE_HOST }}
           username: ubuntu
-          key: \${{ secrets.ORACLE_SSH_KEY }}
+          key: ${{ secrets.ORACLE_SSH_KEY }}
           source: "scripts/nse_daily_option_backtest.py"
           target: "/tmp/mids-nse-options"
           strip_components: 1
@@ -29,19 +29,19 @@ jobs:
       - name: Fetch NSE EOD option chains and replay
         uses: appleboy/ssh-action@v1.0.3
         env:
-          MIDS_RUN_ID: \${{ github.run_id }}
+          MIDS_RUN_ID: ${{ github.run_id }}
         with:
-          host: \${{ secrets.ORACLE_HOST }}
+          host: ${{ secrets.ORACLE_HOST }}
           username: ubuntu
-          key: \${{ secrets.ORACLE_SSH_KEY }}
+          key: ${{ secrets.ORACLE_SSH_KEY }}
           envs: MIDS_RUN_ID
           command_timeout: 50m
           script: |
             set -e
             cd /home/ubuntu/CA-Trader
-            RUN_ID="\${MIDS_RUN_ID:-manual}"
-            LOG="/tmp/mids_nse_options_\${RUN_ID}.log"
-            REPORT="/tmp/mids_nse_options_\${RUN_ID}.json"
+            RUN_ID="${MIDS_RUN_ID:-manual}"
+            LOG="/tmp/mids_nse_options_${RUN_ID}.log"
+            REPORT="/tmp/mids_nse_options_${RUN_ID}.json"
             trap 'rm -f /tmp/mids-nse-options/nse_daily_option_backtest.py; rmdir /tmp/mids-nse-options 2>/dev/null || true' EXIT
             /home/ubuntu/venv/bin/python /tmp/mids-nse-options/nse_daily_option_backtest.py --sessions 120 --report "$REPORT" > "$LOG" 2>&1 || { tail -n 160 "$LOG"; exit 1; }
             tail -n 120 "$LOG"
