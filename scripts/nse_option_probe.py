@@ -25,6 +25,16 @@ def main():
   j=r.json(); rows=j.get("data") or []
   print("ROW_COUNT",label,len(rows),flush=True)
   if rows:
+   dates={}
+   types={}
+   strikes={}
+   for row in rows:
+    dates[row.get("FH_TIMESTAMP","?")]=dates.get(row.get("FH_TIMESTAMP","?"),0)+1
+    types[row.get("FH_OPTION_TYPE","?")]=types.get(row.get("FH_OPTION_TYPE","?"),0)+1
+    strikes[row.get("FH_STRIKE_PRICE","?")]=1
+   print("DATE_COUNTS",label,json.dumps(dates),flush=True)
+   print("TYPE_COUNTS",label,json.dumps(types),"UNIQUE_STRIKES",len(strikes),"MIN_STRIKE",min(strikes) if strikes else None,"MAX_STRIKE",max(strikes) if strikes else None,flush=True)
+   print("FIELDS",label,json.dumps(sorted(rows[0].keys())),flush=True)
    print("FIRST",label,json.dumps(rows[0],default=str),flush=True)
    print("LAST",label,json.dumps(rows[-1],default=str),flush=True)
   else:
