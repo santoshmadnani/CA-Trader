@@ -83,7 +83,7 @@ def _build_openapi_spec():
             "/api/mcp/query": {
                 "post": {
                     "summary": "Universal CA Trader Query & Tool Dispatcher",
-                    "description": "Universal gateway for CA Trader. Executes any query or task: live quotes, historical prices for any date, option chains, trade setups, positions, funds, deployment info, and diagnostics.",
+                    "description": "Universal gateway for CA Trader. For trade recommendations, action=setup returns official scalp/intraday/swing plans from the same Upstox-backed signal engine used by Telegram signal alerts, including SMA 7/20/50 alignment, daily confirmation for swing, entry zone, stop, targets, validity, confidence and sample-aware backtest. Also supports quotes, history, options, positions, funds, deployment and diagnostics.",
                     "operationId": "universalQuery",
                     "requestBody": {
                         "required": True,
@@ -325,7 +325,7 @@ def _build_openapi_spec():
                         },
                         "action": {
                             "type": "string",
-                            "description": "Optional category hint: quote, historical, options, setup, positions, funds, deployment, diagnostics, news, sql"
+                            "description": "Optional category hint: quote, historical, options, setup (official CA Trader trade plans from the same Upstox engine used by Telegram), trade_plans, positions, funds, deployment, diagnostics, news, sql"
                         },
                         "symbol": {
                             "type": "string",
@@ -981,7 +981,7 @@ async def execute_universal_query(payload: UniversalQueryIn, request: Request | 
             action = "historical"
         elif has_any(["option", "options", "chain", "pcr", "strike", "expiry", "call option", "put option", "ce", "pe"]) and not has_any(["recommendation", "setup"]):
             action = "options"
-        elif has_any(["recommendation", "setup", "signal", "trade idea", "entry", "target", "stoploss"]):
+        elif has_any(["recommendation", "setup", "signal", "trade idea", "trade plan", "plans", "plan", "entry", "target", "stoploss", "buy call", "buy put"]):
             action = "setup"
         elif has_any(["position", "positions", "holding", "holdings", "open trade"]):
             action = "positions"
@@ -1080,26 +1080,48 @@ async def execute_universal_query(payload: UniversalQueryIn, request: Request | 
                 "timestamp": datetime.now(timezone.utc).isoformat()
             }
 
-    # 6. Trade Setup / Recommendation
-    if action in ("setup", "recommendation"):
+    # 6. Official Trade Plans / Recommendation
+    if action in ("setup", "recommendation", "trade_plans"):
         try:
-            from app import analysis_overall
-            reco = await analysis_overall(sym, timeframe=params.get("timeframe", "5m"))
-            act = reco.get("action") or reco.get("recommendation") or "ANALYZED"
-            summary = f"Algorithmic setup for {sym} ({params.get('timeframe', '5m')}): {act}. Entry: {reco.get('entry')}, Target: {reco.get('target')}, Stop Loss: {reco.get('stop_loss')}. Rationale: {reco.get('rationale') or reco.get('reason')}."
+            # Same engine as /api/signals/{symbol}, MCP get_trade_plans, and Telegram signal-plan events.
+            # The legacy analysis_overall model is deliberately not used for official trade calls.
+            from app import _compute_signals, _ensure_signal_backtest, _SIGNAL_BT
+            reco = await asyncio.to_thread(_compute_signals, sym)
+            # The one-year Upstox 5m/15m backtest refreshes in the background so this endpoint stays responsive.
+            asyncio.create_task(_ensure_signal_backtest(sym))
+            plans = reco.get("plans") or []
+            summary_rows = []
+            for plan in plans:
+                label = plan.get("label") or plan.get("horizon") or "Plan"
+                decision = plan.get("decision") or "NO_TRADE"
+                if decision in ("BUY", "SELL") and not plan.get("expired"):
+                    summary_rows.append(
+                        f"{label} ({plan.get('timeframe')}): {decision}; entry "
+                        f"{plan.get('entry_low')}-{plan.get('entry_high')}; SL {plan.get('stop_loss')}; "
+                        f"T1 {plan.get('target_1')}; T2 {plan.get('target_2')}; valid until {plan.get('valid_until')}"
+                    )
+                else:
+                    summary_rows.append(f"{label} ({plan.get('timeframe')}): {decision} — {plan.get('reason') or 'No confirmed setup'}")
+            summary = f"Official CA Trader plans for {sym}: " + (" | ".join(summary_rows) if summary_rows else "No plan data available from Upstox.")
+            if not reco.get("market_open"):
+                summary += " Market is closed; plans use the latest completed Upstox candles."
             return {
                 "success": True,
-                "action_executed": "setup",
+                "action_executed": "trade_plans",
                 "summary": summary,
                 "data": reco,
+                "backtest_status": {
+                    h: "available" if _SIGNAL_BT.get(f"{reco.get('root') or sym}:{h}") else "calculating_or_not_yet_available"
+                    for h in ("scalp", "intraday", "swing")
+                },
                 "timestamp": datetime.now(timezone.utc).isoformat()
             }
         except Exception as e:
             return {
                 "success": False,
-                "action_executed": "setup",
-                "summary": f"Setup analysis failed for {sym}: {str(e)}",
-                "data": {"error": str(e)},
+                "action_executed": "trade_plans",
+                "summary": f"Official trade-plan analysis failed for {sym}: {str(e)}",
+                "data": {"error": str(e), "source": "Upstox"},
                 "timestamp": datetime.now(timezone.utc).isoformat()
             }
 
@@ -1150,7 +1172,7 @@ async def execute_universal_query(payload: UniversalQueryIn, request: Request | 
         "success": True,
         "action_executed": "unknown",
         "summary": f"Received query: '{q_raw}'. CA Trader is online.",
-        "data": {"available_actions": ["quote", "historical", "options", "setup", "positions", "funds", "deployment", "diagnostics", "news"]},
+        "data": {"available_actions": ["quote", "historical", "options", "setup", "trade_plans", "positions", "funds", "deployment", "diagnostics", "news"]},
         "timestamp": datetime.now(timezone.utc).isoformat()
     }
 
