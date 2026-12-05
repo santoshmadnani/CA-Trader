@@ -16,7 +16,7 @@ def main():
   ("CE_ALL",{"optionType":"CE"}),
   ("PE_ALL",{"optionType":"PE"})
  ]:
-  params={"from":"24-11-2026","to":"01-12-2026","instrumentType":"OPTIDX",
+  params={"from":"25-11-2026","to":"25-11-2026","instrumentType":"OPTIDX",
     "symbol":"NIFTY","year":"2026","expiryDate":"01-Dec-2026"}
   params.update(extra)
   r=s.get(BASE,params=params,headers=HEADERS,timeout=45)
