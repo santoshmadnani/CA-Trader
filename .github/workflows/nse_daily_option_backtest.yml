@@ -43,5 +43,5 @@ jobs:
             LOG="/tmp/mids_nse_options_${RUN_ID}.log"
             REPORT="/tmp/mids_nse_options_${RUN_ID}.json"
             trap 'rm -f /tmp/mids-nse-options/nse_daily_option_backtest.py; rmdir /tmp/mids-nse-options 2>/dev/null || true' EXIT
-            /home/ubuntu/venv/bin/python /tmp/mids-nse-options/nse_daily_option_backtest.py --sessions 120 --report "$REPORT" > "$LOG" 2>&1 || { tail -n 160 "$LOG"; exit 1; }
+            /home/ubuntu/venv/bin/python /tmp/mids-nse-options/nse_daily_option_backtest.py --sessions 230 --report "$REPORT" > "$LOG" 2>&1 || { tail -n 160 "$LOG"; exit 1; }
             tail -n 120 "$LOG"
