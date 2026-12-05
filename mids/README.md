@@ -36,3 +36,22 @@ At the time of inspection, the production Worker had **no bindings and no Cron t
 
 ## Accuracy and scope
 The reports currently use index quotes and CA Trader's recorded recommendation history. They do not yet include independently sourced GIFT Nifty, FII/DII flows, crude, USD/INR, India VIX, overseas indices, live news or a fully validated options-buying execution plan. Those fields must not be inferred or invented. Recorded recommendations and historical backtests are not live trade instructions or guarantees of future results.
+
+
+## Current implementation status
+
+The Worker now exposes `/news` and `/analysis` Telegram commands and authenticated HTTP routes `/api/news` and `/api/analysis`. These are deliberately labelled as source aggregation; they are **not** a replacement for the full CA Trader analysis pack.
+
+Quote messages include a source-timestamp age classification. This is only a timestamp check, not proof that an exchange is currently open or that a quote is a live tick.
+
+## Remaining integration work
+
+- Expose CA Trader's full `get_analysis_pack` (indicators, candlestick patterns, chart patterns, option-chain walls/PCR/Greeks) through an authenticated machine-to-machine API suitable for the Worker.
+- Expose global prices and event/news feeds with source timestamps and URLs.
+- Add complete multi-timeframe indicator/pattern output and freshness validation.
+- Add CALL/PUT option-premium entry, stop and targets, liquidity checks and invalidation.
+- Audit the existing historical replay/backtest for chronological leakage, costs, option-premium modelling and independent out-of-sample evaluation.
+- Provide the same read-only tools through a private ChatGPT integration backed by the same analysis API.
+- Run CI and live smoke tests before deploying this branch to Cloudflare.
+
+No 70–80% win rate or 100-point BANKNIFTY move is assumed. Report actual measured outcomes; permit NO TRADE. Manual execution only.
