@@ -1,0 +1,26 @@
+name: Validate MIDS Worker
+on:
+  push:
+    branches: [mids-integration]
+    paths:
+      - "mids/**"
+      - ".github/workflows/validate_mids.yml"
+  pull_request:
+    branches: [CA-Trader-Bifurcated]
+    paths:
+      - "mids/**"
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check Worker JavaScript syntax
+        run: node --check mids/worker.js
+      - name: Verify required routes and no order execution
+        run: |
+          grep -q '"/telegram/webhook"' mids/worker.js
+          grep -q '"/api/market/quote/"' mids/worker.js
+          ! grep -Eqi 'place_order|submit_order|/orders' mids/worker.js
