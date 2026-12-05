@@ -10982,7 +10982,9 @@ async def analysis_overall(
 _PLAN_TF_DAYS = {"1m": 4, "5m": 8, "15m": 20, "60m": 40, "1D": 120}   # calendar days: covers weekends and holidays
 _SIGNALS_LAST: dict[str, dict[str, Any]] = {}
 _SIGNALS_INFLIGHT: dict[str, "asyncio.Future[Any]"] = {}
-_PLAN_BT_DAYS = {"1m": 25, "5m": 60, "15m": 120, "60m": 240, "1D": 600}
+# One-year Upstox V3 replay for the two decision timeframes used in the MA study.
+# 1m remains shorter because Upstox's shortest-interval history has tighter range limits.
+_PLAN_BT_DAYS = {"1m": 25, "5m": 365, "15m": 365, "60m": 240, "1D": 600}
 _SIGNAL_BT: dict[str, dict[str, Any]] = {}
 _SIGNAL_BT_INFLIGHT: set[str] = set()
 _LAST_ATM: dict[str, dict[str, float]] = {}   # root -> latest ATM option premium/delta seen live (for backtest cost estimates)
