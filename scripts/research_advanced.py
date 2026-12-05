@@ -47,6 +47,18 @@ def features(d):
     engulf_bull=(prev_c<prev_o)&(x.close>x.open)&(x.open<=prev_c)&(x.close>=prev_o)
     x["bear_engulf_follow"]=engulf_bear.shift(1).fillna(False)&(x.close< x.close.shift(1))
     x["bull_engulf_follow"]=engulf_bull.shift(1).fillna(False)&(x.close> x.close.shift(1))
+    # Confirmed HH/HL and LH/LL swing states; pivots are only visible after 3 right-side bars.
+    sh=[]; sl=[]; swing_bull=np.zeros(len(x),dtype=bool); swing_bear=np.zeros(len(x),dtype=bool)
+    for i in range(6,len(x)):
+        p=i-3
+        if h.iloc[p]>=h.iloc[p-3:p].max() and h.iloc[p]>h.iloc[p+1:p+4].max():
+            sh.append(float(h.iloc[p])); sh=sh[-2:]
+        if l.iloc[p]<=l.iloc[p-3:p].min() and l.iloc[p]<l.iloc[p+1:p+4].min():
+            sl.append(float(l.iloc[p])); sl=sl[-2:]
+        if len(sh)==2 and len(sl)==2:
+            swing_bull[i]=(sh[-1]>sh[-2]) and (sl[-1]>sl[-2])
+            swing_bear[i]=(sh[-1]<sh[-2]) and (sl[-1]<sl[-2])
+    x["swing_bull"]=swing_bull; x["swing_bear"]=swing_bear
     # VWAP is valid only when candle volume is present and positive for the session.
     x["session_date"]=x.timestamp.dt.date
     tp=(x.high+x.low+x.close)/3
@@ -136,6 +148,22 @@ def signals(x, family, cfg):
         long=(c>hi20)&(e21>e50)&(r>55)&bull
         short=(c<lo20)&(e21<e50)&(r<45)&bear
         s[1:]=np.where(long[1:]&~long[:-1],1,np.where(short[1:]&~short[:-1],-1,0))
+    elif family=="hhhl_break":
+        sb=x.swing_bull.to_numpy(bool); sr=x.swing_bear.to_numpy(bool)
+        long=sb&bull&(c>hi20)&(e21>e50)&(r>=cfg["rsi"])&(ax>=cfg["adx"])
+        short=sr&bear&(c<lo20)&(e21<e50)&(r<=100-cfg["rsi"])&(ax>=cfg["adx"])
+        s[1:]=np.where(long[1:]&~long[:-1],1,np.where(short[1:]&~short[:-1],-1,0))
+    elif family=="orb_break":
+        dates=x.session_date.to_numpy(); ob=cfg.get("or_bars",3)
+        for day in dict.fromkeys(dates):
+            ids=np.where(dates==day)[0]
+            if len(ids)<=ob: continue
+            rh=float(np.max(h[ids[:ob]])); rl=float(np.min(l[ids[:ob]]))
+            for j in ids[ob:]:
+                if c[j]>rh and c[j]>o[j] and bull[j] and r[j]>=cfg["rsi"] and ax[j]>=cfg["adx"]:
+                    s[j]=1; break
+                if c[j]<rl and c[j]<o[j] and bear[j] and r[j]<=100-cfg["rsi"] and ax[j]>=cfg["adx"]:
+                    s[j]=-1; break
     elif family=="vwap_reclaim":
         # This family is automatically inactive when volume/VWAP are unavailable.
         long=(c>vwap)&(o<=vwap)&vv&(r>50)&bull
@@ -146,29 +174,31 @@ def signals(x, family, cfg):
         dates=x.session_date.to_numpy()
         for day in dict.fromkeys(dates):
             ids=np.where(dates==day)[0]
-            if len(ids)<5: continue
+            ob=cfg.get("or_bars",3)
+            if len(ids)<=ob: continue
             gap=float(x.gap_pts.iloc[ids[0]]); atr=float(x.daily_atr.iloc[ids[0]]) if np.isfinite(x.daily_atr.iloc[ids[0]]) else np.nan
             if not np.isfinite(atr) or atr<=0 or abs(gap)/atr<cfg["gap_min"] or abs(gap)/atr>cfg["gap_max"]: continue
-            first_hi=float(np.max(h[ids[:3]])); first_lo=float(np.min(l[ids[:3]]))
+            first_hi=float(np.max(h[ids[:ob]])); first_lo=float(np.min(l[ids[:ob]]))
             if gap>0:
-                hit=next((j for j in ids[3:] if c[j]<first_lo and c[j]<o[j]),None)
+                hit=next((j for j in ids[ob:] if c[j]<first_lo and c[j]<o[j]),None)
                 if hit is not None: s[hit]=-1
             else:
-                hit=next((j for j in ids[3:] if c[j]>first_hi and c[j]>o[j]),None)
+                hit=next((j for j in ids[ob:] if c[j]>first_hi and c[j]>o[j]),None)
                 if hit is not None: s[hit]=1
     elif family=="gap_continue":
         dates=x.session_date.to_numpy()
         for day in dict.fromkeys(dates):
             ids=np.where(dates==day)[0]
-            if len(ids)<5: continue
+            ob=cfg.get("or_bars",3)
+            if len(ids)<=ob: continue
             gap=float(x.gap_pts.iloc[ids[0]]); atr=float(x.daily_atr.iloc[ids[0]]) if np.isfinite(x.daily_atr.iloc[ids[0]]) else np.nan
             if not np.isfinite(atr) or atr<=0 or abs(gap)/atr<cfg["gap_min"]: continue
-            first_hi=float(np.max(h[ids[:3]])); first_lo=float(np.min(l[ids[:3]]))
+            first_hi=float(np.max(h[ids[:ob]])); first_lo=float(np.min(l[ids[:ob]]))
             if gap>0:
-                hit=next((j for j in ids[3:] if c[j]>first_hi and c[j]>o[j]),None)
+                hit=next((j for j in ids[ob:] if c[j]>first_hi and c[j]>o[j]),None)
                 if hit is not None and bull[hit]: s[hit]=1
             else:
-                hit=next((j for j in ids[3:] if c[j]<first_lo and c[j]<o[j]),None)
+                hit=next((j for j in ids[ob:] if c[j]<first_lo and c[j]<o[j]),None)
                 if hit is not None and bear[hit]: s[hit]=-1
     elif family=="confluence":
         long=bull&(e9>e21)&(e21>e50)&(r>=cfg["rsi"])&(rs>0)&(ax>=cfg["adx"])&(c>hi20)
@@ -268,23 +298,79 @@ def ma_cross_study(daily, cost):
 
 def gap_study(daily, intra):
     import pandas as pd
-    d=daily.copy(); d["prev_close"]=d.close.shift(1); d=d.dropna(subset=["prev_close"])
-    rows=[]
-    by={k:g for k,g in intra.groupby(intra.timestamp.dt.date)}
+    d=daily.copy(); d["prev_close"]=d.close.shift(1)
+    pc=d.close.shift(1)
+    tr=pd.concat([d.high-d.low,(d.high-pc).abs(),(d.low-pc).abs()],axis=1).max(axis=1)
+    d["prev_atr"]=tr.rolling(14,min_periods=14).mean().shift(1)
+    d=d.dropna(subset=["prev_close","prev_atr"])
+    rows=[]; by={k:g for k,g in intra.groupby(intra.timestamp.dt.date)}
     for _,r in d.iterrows():
         day=r.timestamp.date(); g=by.get(day)
         if g is None or g.empty: continue
-        op=float(g.open.iloc[0]); pc=float(r.prev_close); hi=float(g.high.max()); lo=float(g.low.min()); cl=float(g.close.iloc[-1])
-        gap=op-pc
+        op=float(g.open.iloc[0]); prev=float(r.prev_close); hi=float(g.high.max()); lo=float(g.low.min()); cl=float(g.close.iloc[-1])
+        gap=op-prev
         if abs(gap)<0.01: continue
-        filled=(lo<=pc if gap>0 else hi>=pc)
-        rows.append({"gap_pct":abs(gap)/pc*100,"gap_abs":abs(gap),"filled":filled,"close_in_gap_direction":(cl>op if gap>0 else cl<op),
-                     "large":abs(gap)/pc>=0.003})
+        ratio=abs(gap)/float(r.prev_atr); filled=(lo<=prev if gap>0 else hi>=prev)
+        fill_min=None
+        for j in range(len(g)):
+            hit=(float(g.low.iloc[j])<=prev if gap>0 else float(g.high.iloc[j])>=prev)
+            if hit: fill_min=(j+1)*5; break
+        bucket=("small" if ratio<0.25 else "medium" if ratio<0.75 else "large" if ratio<1.25 else "extreme")
+        rows.append({"gap_pct":abs(gap)/prev*100,"gap_atr":ratio,"bucket":bucket,"filled":filled,"fill_min":fill_min,
+                     "close_in_gap_direction":(cl>op if gap>0 else cl<op),"large_03pct":abs(gap)/prev>=0.003})
     if not rows: return {"sessions":0}
     def rate(items,key): return round(100*sum(bool(x[key]) for x in items)/len(items),1) if items else None
-    return {"sessions":len(rows),"gap_fill_pct":rate(rows,"filled"),"close_in_gap_direction_pct":rate(rows,"close_in_gap_direction"),
-            "large_gap_sessions":sum(x["large"] for x in rows),"large_gap_fill_pct":rate([x for x in rows if x["large"]],"filled"),
-            "median_abs_gap_pct":round(float(pd.Series([x["gap_pct"] for x in rows]).median()),3)}
+    buckets={}
+    for b in ("small","medium","large","extreme"):
+        part=[x for x in rows if x["bucket"]==b]
+        if not part: continue
+        fills=[x["fill_min"] for x in part if x["fill_min"] is not None]
+        buckets[b]={"sessions":len(part),"fill_pct":rate(part,"filled"),
+          "close_in_gap_direction_pct":rate(part,"close_in_gap_direction"),
+          "filled_within_15m_pct":round(100*sum(v<=15 for v in fills)/len(part),1),
+          "filled_within_30m_pct":round(100*sum(v<=30 for v in fills)/len(part),1),
+          "filled_within_60m_pct":round(100*sum(v<=60 for v in fills)/len(part),1),
+          "median_fill_minutes":round(float(pd.Series(fills).median()),1) if fills else None}
+    big=[x for x in rows if x["large_03pct"]]
+    return {"sessions":len(rows),"gap_fill_pct":rate(rows,"filled"),
+      "close_in_gap_direction_pct":rate(rows,"close_in_gap_direction"),
+      "large_03pct_sessions":len(big),"large_03pct_fill_pct":rate(big,"filled"),
+      "median_abs_gap_pct":round(float(pd.Series([x["gap_pct"] for x in rows]).median()),3),
+      "atr_normalized_buckets":buckets}
+
+def macro_context_study(daily, macro, vix):
+    import pandas as pd
+    base=daily.copy(); base["date"]=base.timestamp.dt.date
+    base["nifty_cc_return"]=base.close.pct_change()
+    base["nifty_oc_return"]=base.close/base.open-1
+    base["nifty_gap_return"]=base.open/base.close.shift(1)-1
+    output={}
+    for name,z in macro.items():
+        if z is None or len(z)<20: output[name]={"available":False}; continue
+        m=z[["timestamp","close"]].copy(); m["date"]=m.timestamp.dt.date
+        m["lagged_return"]=m.close.pct_change().shift(1)
+        q=base[["date","nifty_cc_return","nifty_oc_return","nifty_gap_return"]].merge(m[["date","lagged_return"]],on="date",how="inner").dropna()
+        output[name]={"available":True,"observations":len(q),
+          "corr_lagged_global_nifty_cc":round(float(q.lagged_return.corr(q.nifty_cc_return)),3) if len(q)>10 else None,
+          "corr_lagged_global_nifty_oc":round(float(q.lagged_return.corr(q.nifty_oc_return)),3) if len(q)>10 else None,
+          "corr_lagged_global_nifty_gap":round(float(q.lagged_return.corr(q.nifty_gap_return)),3) if len(q)>10 else None}
+    vix_out={"available":False}
+    if vix is not None and len(vix)>50:
+        v=vix[["timestamp","close"]].copy(); v["date"]=v.timestamp.dt.date
+        v["vix_lag"]=v.close.shift(1)
+        q=base[["date","nifty_cc_return","nifty_oc_return"]].merge(v[["date","vix_lag"]],on="date",how="inner").dropna()
+        try: terciles=pd.qcut(q.vix_lag,3,labels=["low","mid","high"],duplicates="drop")
+        except Exception: terciles=pd.Series(["unclassified"]*len(q),index=q.index)
+        groups={}
+        for label,part in q.groupby(terciles,observed=False):
+            groups[str(label)]={"sessions":len(part),
+              "mean_abs_nifty_cc_return_pct":round(float(part.nifty_cc_return.abs().mean()*100),3),
+              "mean_nifty_oc_return_pct":round(float(part.nifty_oc_return.mean()*100),3)}
+        vix_out={"available":True,"observations":len(q),
+          "corr_lagged_vix_nifty_abs_cc_return":round(float(q.vix_lag.corr(q.nifty_cc_return.abs())),3),
+          "regimes":groups}
+    return {"global_lagged_return_correlations":output,"india_vix_regimes":vix_out}
+
 
 def price_levels(daily):
     import pandas as pd
@@ -336,7 +422,7 @@ def main():
     import numpy as np
     import argparse
     p=argparse.ArgumentParser()
-    p.add_argument("--days",type=int,default=730)
+    p.add_argument("--days",type=int,default=1798)
     p.add_argument("--cost",type=float,default=2.0)
     p.add_argument("--report",default="/tmp/mids_advanced_result.json")
     a=p.parse_args(); t0=time.time()
@@ -344,6 +430,11 @@ def main():
     daily=frame(A.UPSTOX.candles_v3("NIFTY","1D",a.days))
     five=frame(A.UPSTOX.candles_v3("NIFTY","5m",a.days))
     fifteen=frame(A.UPSTOX.candles_v3("NIFTY","15m",a.days))
+    try:
+        vix=frame(A.UPSTOX.candles_v3("NSE_INDEX|India VIX","1D",a.days))
+        if len(vix)<50: vix=None
+    except Exception as e:
+        print("INDIA_VIX_UNAVAILABLE "+str(e)[:120],flush=True); vix=None
     print("FETCH_COUNTS daily=%d first=%s last=%s | 5m=%d first=%s last=%s | 15m=%d first=%s last=%s" % (
         len(daily), str(daily.timestamp.iloc[0]) if len(daily) else "NA", str(daily.timestamp.iloc[-1]) if len(daily) else "NA",
         len(five), str(five.timestamp.iloc[0]) if len(five) else "NA", str(five.timestamp.iloc[-1]) if len(five) else "NA",
@@ -360,6 +451,8 @@ def main():
       "structure_break":[{"sl":1.2,"rr":1.0,"hold":12},{"sl":1.2,"rr":1.5,"hold":12}],
       "gap_fade":[{"gap_min":0.25,"gap_max":0.9,"sl":1.2,"rr":1.0,"hold":12},{"gap_min":0.4,"gap_max":1.3,"sl":1.2,"rr":1.2,"hold":12}],
       "gap_continue":[{"gap_min":0.25,"sl":1.2,"rr":1.0,"hold":12},{"gap_min":0.4,"sl":1.2,"rr":1.5,"hold":12}],
+      "orb_break":[{"rsi":55,"adx":18,"sl":1.2,"rr":1.0,"hold":12},{"rsi":60,"adx":20,"sl":1.2,"rr":1.5,"hold":8}],
+      "hhhl_break":[{"rsi":55,"adx":18,"sl":1.2,"rr":1.0,"hold":12},{"rsi":60,"adx":20,"sl":1.2,"rr":1.5,"hold":8}],
       "confluence":[{"rsi":55,"adx":20,"sl":1.2,"rr":1.0,"hold":12},{"rsi":60,"adx":20,"sl":1.2,"rr":1.5,"hold":8}]
     }
     results={}
@@ -367,7 +460,8 @@ def main():
         x=features(raw); x=add_daily_context(x,daily)
         n=len(x); tcut=int(n*.60); vcut=int(n*.80); rows=[]
         for fam, configs in families.items():
-            for cfg in configs:
+            for raw_cfg in configs:
+                cfg=dict(raw_cfg); cfg.setdefault("or_bars",3 if tf=="5m" else 1)
                 s=signals(x,fam,cfg)
                 tr=replay(x,s,60,tcut,cfg,a.cost)
                 va=replay(x,s,tcut,vcut,cfg,a.cost)
@@ -389,12 +483,16 @@ def main():
         print(f"READY {tf}: {n} bars, {len(rows)} variants",flush=True)
     opt=optional_data_probe(A)
     # Global market series: collect data only for confirmed Upstox global symbols; never silently substitute Yahoo/foreign futures.
-    macro={}
-    for name,key in (("GIFT_NIFTY","GLOBAL_INDEX|SGX NIFTY"),("BRENT","GLOBAL_INDICATOR|BZUSD"),("USDINR","GLOBAL_INDICATOR|USDINR"),("SP500","GLOBAL_INDEX|S&P")):
+    macro_series={}; macro={}
+    for name,key in (("GIFT_NIFTY","GLOBAL_INDEX|SGX NIFTY"),("BRENT","GLOBAL_INDICATOR|BZUSD"),("USDINR","GLOBAL_INDICATOR|USDINR")):
         try:
-            z=frame(A.UPSTOX.candles_v3(key,"1D",a.days))
+            z=frame(A.UPSTOX.candles_v3(key,"1D",a.days)); macro_series[name]=z
             macro[name]={"available":len(z)>50,"candles":len(z),"first":str(z.timestamp.iloc[0]) if len(z) else None,"last":str(z.timestamp.iloc[-1]) if len(z) else None}
         except Exception as e: macro[name]={"available":False,"reason":str(e)[:120]}
+    macro_context=macro_context_study(daily,macro_series,vix)
+    macro["macro_context_study"]=macro_context
+    macro["INDIA_VIX"]={"available":vix is not None,"candles":len(vix) if vix is not None else 0,
+      "first":str(vix.timestamp.iloc[0]) if vix is not None else None,"last":str(vix.timestamp.iloc[-1]) if vix is not None else None}
     report={"generated_utc":datetime.now(timezone.utc).isoformat(),"symbol":"NIFTY","data_source":"Upstox V3 historical candles",
       "days_requested":a.days,"scope":"Underlying-index strategy research; not an options-premium P&L simulation",
       "daily_7_20_50_cross_event_study":daily_ma,"gap_study":gap,"repeated_price_levels":levels,
@@ -408,7 +506,7 @@ def main():
     summary={"generated_utc":report["generated_utc"],"days":a.days,"daily_ma":daily_ma,"gap":gap,"levels":levels,
       "timeframes":{tf:{"candles":v["candles"],"first":v["first_ist"],"last":v["last_ist"],"volume_positive_candle_pct":v["volume_positive_candle_pct"],
         "candidates":[{"family":r["family"],"config":r["config"],"train":r["train"],"validation":r["validation"],"final_test":r["final_test"],"costs":r["final_test_costs"]} for r in v["train_selected_candidates_with_validation_and_final_test"]]} for tf,v in results.items()},
-      "data_availability":opt,"global_context_data":macro,"elapsed_seconds":report["elapsed_seconds"]}
+      "data_availability":opt,"global_context_data":macro,"macro_context_study":macro_context,"elapsed_seconds":report["elapsed_seconds"]}
     print("MIDS_ADVANCED_SUMMARY_BEGIN",flush=True)
     print(json.dumps(summary,default=str,separators=(",",":")),flush=True)
     print("MIDS_ADVANCED_SUMMARY_END",flush=True)
