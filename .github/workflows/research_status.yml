@@ -21,7 +21,7 @@ jobs:
           key: ${{ secrets.ORACLE_SSH_KEY }}
           command_timeout: 2m
           script: |
-            echo "--- temporary research files ---"
+            echo "--- temporary research files (including option replay) ---"
             ls -lh /tmp/mids_nse_options_*.log /tmp/mids_nse_options_*.json /tmp/mids_advanced_*.log /tmp/mids_advanced_*.json /tmp/mids_research_* /tmp/mids-research 2>/dev/null || true
             echo "--- newest research log tail ---"
             NEWEST="$(ls -t /tmp/mids_nse_options_*.log /tmp/mids_advanced_*.log /tmp/mids_research_*.log 2>/dev/null | head -1)"
