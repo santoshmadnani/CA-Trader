@@ -22,6 +22,7 @@ jobs:
           command_timeout: 2m
           script: |
             echo "--- temporary research files ---"
-            ls -lh /tmp/mids_research* /tmp/mids-research 2>/dev/null || true
-            echo "--- research log tail ---"
-            tail -n 80 /tmp/mids_research_run.log 2>/dev/null || echo "Log not created yet."
+            ls -lh /tmp/mids_research_* /tmp/mids-research 2>/dev/null || true
+            echo "--- newest research log tail ---"
+            NEWEST="$(find /tmp -maxdepth 1 -type f -name 'mids_research_*.log' -printf '%T@ %p\\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2-)"
+            if [ -n "$NEWEST" ]; then echo "LOG=$NEWEST"; tail -n 100 "$NEWEST"; else echo "No run-specific log found yet."; fi
