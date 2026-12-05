@@ -45,8 +45,8 @@ def features(d):
     prev_o=x.open.shift(1); prev_c=x.close.shift(1)
     engulf_bear=(prev_c>prev_o)&(x.close<x.open)&(x.open>=prev_c)&(x.close<=prev_o)
     engulf_bull=(prev_c<prev_o)&(x.close>x.open)&(x.open<=prev_c)&(x.close>=prev_o)
-    x["bear_engulf_follow"]=engulf_bear.shift(1).fillna(False)&(x.close< x.open.shift(1))
-    x["bull_engulf_follow"]=engulf_bull.shift(1).fillna(False)&(x.close> x.open.shift(1))
+    x["bear_engulf_follow"]=engulf_bear.shift(1).fillna(False)&(x.close< x.close.shift(1))
+    x["bull_engulf_follow"]=engulf_bull.shift(1).fillna(False)&(x.close> x.close.shift(1))
     # VWAP is valid only when candle volume is present and positive for the session.
     x["session_date"]=x.timestamp.dt.date
     tp=(x.high+x.low+x.close)/3
