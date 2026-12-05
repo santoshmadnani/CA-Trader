@@ -1,0 +1,48 @@
+name: Isolated NIFTY 5m and 15m research sweep
+
+on:
+  push:
+    branches: [mids-integration]
+    paths:
+      - "scripts/research_sweep.py"
+      - ".github/workflows/research_sweep.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - name: Checkout research script
+        uses: actions/checkout@v4
+
+      - name: Validate Python syntax
+        run: python -m py_compile scripts/research_sweep.py
+
+      - name: Copy isolated runner to Oracle
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.ORACLE_HOST }}
+          username: ubuntu
+          key: ${{ secrets.ORACLE_SSH_KEY }}
+          source: "scripts/research_sweep.py"
+          target: "/tmp/mids-research"
+          strip_components: 1
+          timeout: 60s
+          command_timeout: 2m
+
+      - name: Fetch Upstox candles and run isolated replay
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.ORACLE_HOST }}
+          username: ubuntu
+          key: ${{ secrets.ORACLE_SSH_KEY }}
+          command_timeout: 40m
+          script: |
+            set -e
+            cd /home/ubuntu/CA-Trader
+            trap 'rm -f /tmp/mids-research/research_sweep.py /tmp/mids_research_result.json; rmdir /tmp/mids-research 2>/dev/null || true' EXIT
+            /home/ubuntu/venv/bin/python /tmp/mids-research/research_sweep.py --symbol NIFTY --days 365 --cost-points 2.0 --report /tmp/mids_research_result.json > /tmp/mids_research_run.log 2>&1
+            tail -n 300 /tmp/mids_research_run.log
