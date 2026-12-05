@@ -17,28 +17,33 @@ def main():
  s=requests.Session()
  r0=s.get("https://www.nseindia.com",headers=HEADERS,timeout=30)
  print("NSE_HOME",r0.status_code,"cookies",len(s.cookies),flush=True)
- params={
-  "from":"01-12-2026","to":"04-12-2026","instrumentType":"OPTIDX",
-  "symbol":"NIFTY","year":"2026","expiryDate":"03-Dec-2026",
-  "optionType":"CE","strikePrice":"25600"
- }
- r=s.get(BASE,params=params,headers=HEADERS,timeout=30)
- print("NSE_API_STATUS",r.status_code,"URL",r.url,flush=True)
- print("CONTENT_TYPE",r.headers.get("content-type"),"BYTES",len(r.content),flush=True)
- r.raise_for_status()
- data=r.json()
- rows=data.get("data") or []
- print("ROW_COUNT",len(rows),flush=True)
- if rows:
-  keys=sorted(rows[0].keys())
-  print("FIELDS",json.dumps(keys),flush=True)
-  print("FIRST_ROW",json.dumps(rows[0],default=str),flush=True)
-  print("LAST_ROW",json.dumps(rows[-1],default=str),flush=True)
-  Path="/tmp/mids_nse_option_probe.json"
-  with open(Path,"w",encoding="utf-8") as f: json.dump(rows,f,indent=2,default=str)
-  print("REPORT_WRITTEN",Path,flush=True)
- else:
-  print("EMPTY_PAYLOAD",json.dumps(data)[:2000],flush=True)
+ all_rows={}
+ for option_type in ("CE","PE"):
+  params={
+   "from":"24-11-2026","to":"01-12-2026","instrumentType":"OPTIDX",
+   "symbol":"NIFTY","year":"2026","expiryDate":"01-Dec-2026",
+   "optionType":option_type,"strikePrice":"25600"
+  }
+  r=s.get(BASE,params=params,headers=HEADERS,timeout=30)
+  print("NSE_API_STATUS",option_type,r.status_code,"URL",r.url,flush=True)
+  print("CONTENT_TYPE",r.headers.get("content-type"),"BYTES",len(r.content),flush=True)
+  r.raise_for_status()
+  data=r.json()
+  rows=data.get("data") or []
+  all_rows[option_type]=rows
+  print("ROW_COUNT",option_type,len(rows),flush=True)
+  if rows:
+   print("FIELDS",option_type,json.dumps(sorted(rows[0].keys())),flush=True)
+   print("FIRST_ROW",option_type,json.dumps(rows[0],default=str),flush=True)
+   print("LAST_ROW",option_type,json.dumps(rows[-1],default=str),flush=True)
+  else:
+   print("EMPTY_PAYLOAD",option_type,json.dumps(data)[:1200],flush=True)
+  time.sleep(1)
+ total=sum(len(v) for v in all_rows.values())
+ if total:
+  report="/tmp/mids_nse_option_probe.json"
+  with open(report,"w",encoding="utf-8") as f: json.dump(all_rows,f,indent=2,default=str)
+  print("REPORT_WRITTEN",report,flush=True)
 
 if __name__=="__main__":
  main()
