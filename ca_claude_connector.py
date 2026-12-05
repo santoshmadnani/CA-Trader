@@ -874,6 +874,56 @@ def register_mcp(app: FastAPI, core: ModuleType) -> None:
             return JSONResponse(_token_pair(), headers=no_store)
         return JSONResponse({"error": "unsupported_grant_type"}, status_code=400, headers=no_store)
 
+    # ChatGPT-compatible endpoint: API key is supplied in X-API-Key (never embedded in the URL).
+    # This endpoint deliberately exposes read-only market and recommendation tools only.
+    CHATGPT_READ_ONLY_TOOLS = {
+        "search_instruments", "get_quotes", "get_candles", "get_recommendation",
+        "get_market_movers", "get_market_session", "get_option_chain", "get_market_depth",
+        "get_news", "get_model_signal", "get_trade_plans", "get_plan_history",
+        "get_model_health", "get_analysis_pack", "get_global_prices", "get_events",
+        "get_agents", "agent_chat", "get_watchlists", "get_positions", "get_holdings",
+        "get_portfolio_snapshot", "get_context_log",
+    }
+
+    @app.post("/mcp/chatgpt", include_in_schema=False)
+    async def mcp_chatgpt_post(request: Request) -> Response:
+        token = request.headers.get("x-api-key") or ""
+        if not _authorized(token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse(_rpc_error(None, -32700, "Parse error"), status_code=400)
+
+        async def handle_read_only_message(msg: Any) -> dict[str, Any] | None:
+            if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
+                return _rpc_error(None, -32600, "Invalid Request")
+            method = msg.get("method")
+            if method == "tools/list" and "id" in msg:
+                visible = [tool for tool in TOOLS if tool.get("name") in CHATGPT_READ_ONLY_TOOLS]
+                return _rpc_result(msg.get("id"), {"tools": visible})
+            if method == "tools/call" and "id" in msg:
+                params = msg.get("params") or {}
+                name = str(params.get("name") or "")
+                args = params.get("arguments") or {}
+                if name not in CHATGPT_READ_ONLY_TOOLS:
+                    return _rpc_result(msg.get("id"), {
+                        "content": [{"type": "text", "text": "This CA Trader connection is read-only. Order, square-off, alert and deployment tools are not exposed."}],
+                        "isError": True,
+                    })
+                if not isinstance(args, dict):
+                    return _rpc_error(msg.get("id"), -32602, "arguments must be an object")
+                return _rpc_result(msg.get("id"), await call_tool(name, args))
+            return await handle_message(msg)
+
+        if isinstance(body, list):
+            replies = [r for r in [await handle_read_only_message(m) for m in body] if r is not None]
+            return JSONResponse(replies, headers={"Cache-Control": "no-store"}) if replies else Response(status_code=202)
+        reply = await handle_read_only_message(body)
+        if reply is None:
+            return Response(status_code=202)
+        return JSONResponse(reply, headers={"Cache-Control": "no-store"})
+
     @app.post("/mcp/{token}", include_in_schema=False)
     async def mcp_post(token: str, request: Request) -> Response:
         if not _authorized(token):
