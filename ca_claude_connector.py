@@ -49,10 +49,16 @@ TIMEFRAMES = ["1m", "3m", "5m", "15m", "30m", "60m", "1D"]
 MOVER_CATEGORIES = ["gainers", "losers", "high_volume", "unusual_volume", "turnover"]
 
 INSTRUCTIONS = (
-    "CA Trader: Santosh's Indian-market trading terminal backed by Upstox. "
-    "Symbols are NSE/BSE trading symbols such as RELIANCE, TCS, NIFTY, BANKNIFTY "
-    "(use search_instruments when unsure). Data tools are read-only. place_paper_order, square_off_position and send_alert "
-    "act on the app's PAPER book and notifications only (never a real broker). Prices are Upstox quotes at call time."
+    "CA Trader: Indian-market trading terminal backed by Upstox. Use get_trade_plans as the primary source for every trade recommendation; "
+    "get_recommendation is an alias to the same official plan engine. These plans are the same shared plan objects used by CA Trader's "
+    "signal/Telegram alert pipeline. Do not use legacy analysis scores as the trade call and do not invent prices, confidence or levels. "
+    "Official plans include scalp 1m, intraday 5m and swing 15m horizons, entry zone, stop, T1/T2, validity, measured backtest record, "
+    "forward record and edge grade when available. SMA 7/20/50 is now a scored factor; swing BUY/SELL additionally requires 15m SMA7/SMA20 "
+    "to agree with the previous completed daily SMA7/SMA20. SMA50 is supporting confluence, not a mandatory gate. "
+    "The MA crossover research is preliminary until enough Upstox history and out-of-sample trades are available: never present its "
+    "small uploaded-file sample as a validated accuracy. Always state unavailable data as unavailable. "
+    "Symbols are NSE/BSE/MCX symbols such as RELIANCE, TCS, NIFTY, BANKNIFTY (use search_instruments when unsure). "
+    "Market data tools are read-only. Paper-order tools affect only the PAPER book; never place a live broker order."
 )
 
 
@@ -126,7 +132,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_recommendation",
-        "description": "CA Trader's full recommendation for a symbol: BUY/SELL/HOLD, confidence, entry, stop-loss, targets, technical indicators (RSI, MACD, ADX, Supertrend, ATR), patterns, news evidence and reasoning.",
+        "description": "Primary recommendation tool. Returns the same official Upstox-backed scalp/intraday/swing plan set used by get_trade_plans and CA Trader's signal/Telegram event pipeline. Includes SMA 7/20/50 alignment and crossovers, previous completed daily SMA7/SMA20 confirmation for swing, live entry zone, stop, T1/T2, expiry, measured backtest/forward record and edge grade. Prefer this or get_trade_plans over legacy signal-model data.",
         "inputSchema": _schema({
             "symbol": SYMBOL,
             "timeframe": {"type": "string", "enum": TIMEFRAMES, "default": "5m"},
@@ -175,7 +181,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_trade_plans",
-        "description": "CA Trader's official time-bound trade plans for a symbol: scalp (1m), intraday (5m) and swing (15m), each with BUY/SELL/NO_TRADE, entry zone, stop-loss, targets T1/T2, expiry, the factor scores and levels arithmetic behind it, the measured confidence (with sample size and 95% interval), the backtest track record, the live graded record and an edge grade.",
+        "description": "Official trade plans for a symbol from the same Upstox engine used by CA Trader's signal/Telegram event pipeline: scalp (1m), intraday (5m) and swing (15m), each with BUY/SELL/NO_TRADE, SMA 7/20/50 values, current crossover events, previous completed daily SMA7/SMA20 confirmation for swing, entry zone, stop, T1/T2, validity, measured confidence with sample size and 95% interval, backtest/forward track record and edge grade. If the current SMA filter blocks a setup, return NO_TRADE with the reason; do not bypass it.",
         "inputSchema": _schema({"symbol": SYMBOL}, ["symbol"]),
     },
     {
@@ -339,8 +345,9 @@ def register_mcp(app: FastAPI, core: ModuleType) -> None:
         return kwargs
 
     async def t_reco(args, user):
-        fn = core.analysis_overall
-        return await fn(_sym(args), **_route_kwargs(fn, timeframe=_tf(args, "5m"), desired_profit=_num(args, "desired_profit"), bearable_loss=_num(args, "bearable_loss"), user=user))
+        # Keep the legacy tool name for compatibility, but route it to the official shared plan engine.
+        # The optional timeframe/profit/loss parameters remain accepted for old clients; all horizons are returned.
+        return await core.api_signals(_sym(args), user=user)
 
     async def t_model(args, user):
         import ca_model  # imported lazily so a missing file can never stop the app from starting
