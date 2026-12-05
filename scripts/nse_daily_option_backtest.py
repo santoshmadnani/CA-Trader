@@ -115,20 +115,22 @@ def select_contract(rows,side,spot,moneyness):
     strikes=sorted({num(r,"FH_STRIKE_PRICE") for r in candidates})
     if side=="CE":
         atm=min(strikes,key=lambda k:abs(k-spot))
-        strike=atm if moneyness=="ATM" else next((k for k in strikes if k>max(spot,atm)),None)
+        strike=atm if moneyness=="ATM" else (atm+50 if atm+50 in strikes else None)
     else:
         atm=min(strikes,key=lambda k:abs(k-spot))
-        strike=atm if moneyness=="ATM" else next((k for k in reversed(strikes) if k<min(spot,atm)),None)
+        strike=atm if moneyness=="ATM" else (atm-50 if atm-50 in strikes else None)
     if strike is None: return None
     return next((r for r in candidates if num(r,"FH_STRIKE_PRICE")==strike),None)
 
-def fee_model(buy_turnover,sell_turnover):
-    # Upstox/NSE published rates applicable to trades from 1-Apr-2026.
+def fee_model(buy_turnover,sell_turnover,trade_day):
+    # Date-sensitive Upstox/NSE schedules: exchange charge changed 1-Mar-2026; STT changed 1-Apr-2026.
     brokerage=40.0
-    exchange=0.0003553*(buy_turnover+sell_turnover)
+    exchange_rate=0.0003503 if trade_day<date(2026,3,1) else 0.0003553
+    stt_rate=0.0010 if trade_day<date(2026,4,1) else 0.0015
+    exchange=exchange_rate*(buy_turnover+sell_turnover)
     ipft=0.50/100000.0*(buy_turnover+sell_turnover)
     sebi=10.0/10000000.0*(buy_turnover+sell_turnover)
-    stt=0.0015*sell_turnover
+    stt=stt_rate*sell_turnover
     stamp=0.00003*buy_turnover
     gst=0.18*(brokerage+exchange+ipft+sebi)
     return brokerage+exchange+ipft+sebi+stt+stamp+gst
@@ -164,7 +166,9 @@ def summarize(trades,skipped):
         return {"trades":0,"win_rate_pct":None,"net_pnl_inr":0,"ending_capital_inr":CAPITAL,
                 "return_pct":0,"profit_factor":None,"max_drawdown_inr":0,"skipped":skipped}
     net=[t["net_pnl"] for t in trades]
+    upper=[t["target_first_net_pnl"] for t in trades]
     wins=[v for v in net if v>0]; losses=[v for v in net if v<0]
+    upper_wins=[v for v in upper if v>0]
     equity=CAPITAL; peak=CAPITAL; maxdd=0
     for v in net:
         equity+=v; peak=max(peak,equity); maxdd=max(maxdd,peak-equity)
@@ -179,13 +183,15 @@ def summarize(trades,skipped):
       "avg_winner_inr":round(sum(wins)/len(wins),2) if wins else 0,
       "avg_loser_inr":round(sum(losses)/len(losses),2) if losses else 0,
       "max_drawdown_inr":round(maxdd,2),
+      "ambiguous_both_hit_trades":sum(bool(t["both_stop_and_target_touched"]) for t in trades),
+      "target_first_upper_bound_win_rate_pct":round(100*len(upper_wins)/len(upper),2),
+      "target_first_upper_bound_net_pnl_inr":round(sum(upper),2),
       "trades_meeting_5000_target":sum(net)>5000,
       "skipped":skipped}
 
-def run_variant(x,sig,chain_map,oi_filter,moneyness):
-    import pandas as pd
+def run_variant(x,sig,chain_map,oi_filter,moneyness,skip_expiry_day):
     trades=[]; skipped={"missing_prior_chain":0,"missing_entry_chain":0,"missing_wall":0,
-      "oi_room_filter":0,"contract_missing_or_illiquid":0,"premium_out_of_budget_or_risk":0,"bad_open":0}
+      "oi_room_filter":0,"contract_missing_or_illiquid":0,"premium_out_of_budget_or_risk":0,"bad_open":0,"expiry_day_skipped":0}
     equity=CAPITAL
     dates=list(x.date)
     for i in range(1,len(x)-1):
@@ -195,6 +201,8 @@ def run_variant(x,sig,chain_map,oi_filter,moneyness):
         signal_day=signal.date; entry_day=entry.date
         # The expiry selected for the entry session is used for previous-close OI as well.
         expiry=weekly_expiry(entry_day,set(dates))
+        if skip_expiry_day and entry_day==expiry:
+            skipped["expiry_day_skipped"]+=1; continue
         prior_rows=chain_map.get((signal_day,expiry))
         entry_rows=chain_map.get((entry_day,expiry))
         if prior_rows is None: skipped["missing_prior_chain"]+=1; continue
@@ -232,19 +240,30 @@ def run_variant(x,sig,chain_map,oi_filter,moneyness):
         if lots<1:
             skipped["premium_out_of_budget_or_risk"]+=1; continue
         stop=entry_p*(1-STOP_PCT); target=entry_p*(1+TARGET_PCT)
-        # Conservative daily candle ambiguity: when both stop and target occur, stop is assumed first.
-        if low<=stop:
-            raw_exit=stop; reason="stop"
-        elif high>=target:
+        stop_hit=low<=stop; target_hit=high>=target; both_hit=stop_hit and target_hit
+        # Conservative report uses stop-first. An upper-bound sensitivity uses target-first on ambiguous candles.
+        if stop_hit:
+            raw_exit=stop; reason="both_stop_first" if both_hit else "stop"
+        elif target_hit:
             raw_exit=target; reason="target"
         else:
             raw_exit=close; reason="day_close"
+        if target_hit:
+            optimistic_raw_exit=target
+        elif stop_hit:
+            optimistic_raw_exit=stop
+        else:
+            optimistic_raw_exit=close
         exit_p=raw_exit*(1-SLIPPAGE)
+        optimistic_exit_p=optimistic_raw_exit*(1-SLIPPAGE)
         buy_turn=entry_p*lot*lots
         sell_turn=exit_p*lot*lots
-        charges=fee_model(buy_turn,sell_turn)
+        optimistic_sell_turn=optimistic_exit_p*lot*lots
+        charges=fee_model(buy_turn,sell_turn,entry_day)
+        optimistic_charges=fee_model(buy_turn,optimistic_sell_turn,entry_day)
         gross=(exit_p-entry_p)*lot*lots
         net=gross-charges
+        optimistic_net=(optimistic_exit_p-entry_p)*lot*lots-optimistic_charges
         trades.append({"signal_date":str(signal_day),"entry_date":str(entry_day),"expiry":str(expiry),
           "direction":"CALL" if side==1 else "PUT","strategy_side":side,"moneyness":moneyness,
           "oi_filter":oi_filter,"strike":int(num(contract,"FH_STRIKE_PRICE")),"lot_size":lot,
@@ -254,21 +273,23 @@ def run_variant(x,sig,chain_map,oi_filter,moneyness):
           "resistance_oi_strike":resistance,"put_oi":put_oi,"call_oi":call_oi,
           "underlying_signal_close":round(spot,2),"underlying_entry_open":round(float(entry.open),2),
           "gross_pnl":round(gross,2),"charges":round(charges,2),"net_pnl":round(net,2),
-          "capital_deployed":round(buy_turn,2),"volume_lots":volume})
+          "both_stop_and_target_touched":both_hit,"target_first_net_pnl":round(optimistic_net,2),
+          "target_first_exit_fill":round(optimistic_exit_p,2),
+          "capital_deployed":round(buy_turn,2),"volume_units":volume})
         equity+=net
     return summarize(trades,skipped),trades
 
 def main():
     import argparse
     p=argparse.ArgumentParser()
-    p.add_argument("--sessions",type=int,default=120)
+    p.add_argument("--sessions",type=int,default=230)
     p.add_argument("--report",default="/tmp/mids_nse_option_backtest.json")
     a=p.parse_args()
     t0=time.time()
     print("FETCHING NIFTY daily candles from Upstox",flush=True)
     x=load_daily()
-    # Current weekly expiry regime (Tuesday) is used only for this 2026 data sample.
-    eligible=[i for i,d in enumerate(x.date) if d>=date(2026,4,1)]
+    # Tuesday weekly expiry regime applies to all 2026 sample dates.
+    eligible=[i for i,d in enumerate(x.date) if d>=date(2026,1,1)]
     if len(eligible)<a.sessions+2: raise RuntimeError("Not enough 2026 trading sessions for requested sample")
     start=eligible[-(a.sessions+1)]
     x=x.iloc[start:].reset_index(drop=True)
@@ -299,21 +320,22 @@ def main():
     for name,sig in sigs.items():
         for oi_filter in (False,True):
             for money in ("ATM","OTM1"):
-                key=f"{name}|{'OI' if oi_filter else 'NO_OI'}|{money}"
-                metrics,trades=run_variant(x,sig,chain_map,oi_filter,money)
-                variants[key]=metrics; all_trades[key]=trades
-                print(f"RESULT {key} trades={metrics['trades']} win={metrics['win_rate_pct']} net={metrics['net_pnl_inr']} PF={metrics['profit_factor']}",flush=True)
+                for skip_expiry in (False,True):
+                    key=f"{name}|{'OI' if oi_filter else 'NO_OI'}|{money}|{'NO_EXPIRY_DAY' if skip_expiry else 'ALLOW_EXPIRY_DAY'}"
+                    metrics,trades=run_variant(x,sig,chain_map,oi_filter,money,skip_expiry)
+                    variants[key]=metrics; all_trades[key]=trades
+                    print(f"RESULT {key} trades={metrics['trades']} win={metrics['win_rate_pct']} net={metrics['net_pnl_inr']} PF={metrics['profit_factor']} ambiguous={metrics.get('ambiguous_both_hit_trades',0)}",flush=True)
     report={"generated_utc":datetime.now(timezone.utc).isoformat(),"instrument":"NIFTY index options",
       "source":"NSE historical contract-wise daily option OHLCV and OI endpoint; Upstox historical NIFTY daily candles",
       "sample_sessions":len(x),"first_date":str(dates[0]),"last_date":str(dates[-1]),
       "expiry_schedule":"Tuesday weekly expiry for sample dates from 1-Apr-2026; non-trading Tuesday rolls back to prior NIFTY trading session",
-      "method":"Daily signal at close t; next session option open entry; ATM or one-strike OTM selected using prior close; prior-close OI walls only; intraday stop/target inferred from daily option OHLC; exit by same-session close",
-      "risk":"Initial capital ₹20,000; one day only; maximum position premium within current equity and capital; risk cap ₹2,000 (10% of starting capital) using 20% premium stop; 30% premium target; 0.5% adverse slippage each side",
-      "fees":"Upstox option brokerage ₹20 per order, NSE options exchange charge 0.03553% turnover, STT 0.15% sell-side premium, stamp duty 0.003% buy-side, IPFT/SEBI and 18% GST approximated using published 2026 schedules; excludes exercise STT because trades are squared off",
+      "method":"Daily signal at close t; next session option open entry; ATM or exactly one ₹50 strike OTM selected using prior close; prior-close OI walls only; intraday stop/target inferred from daily option OHLC; exit by same-session close",
+      "risk":"Initial capital ₹20,000; one day only; position premium must fit current equity and capital; risk cap ₹2,000 (10% of starting capital) using 20% premium stop; 30% premium target; 0.5% adverse slippage each side; expiry-day entry tested both included and excluded",
+      "fees":"Date-sensitive Upstox option brokerage ₹20 per order, NSE options exchange charge 0.03503% before Mar 1 2026 / 0.03553% from Mar 1, STT 0.10% before Apr 1 2026 / 0.15% from Apr 1 on sell-side premium, stamp duty 0.003% buy-side, IPFT/SEBI and 18% GST approximated; excludes exercise STT because trades are squared off",
       "caveats":["Daily OHLC is not intraday option tick data. It cannot reconstruct 5m entry timing, spread, quote depth or the exact sequence of high and low.",
         "If both the premium stop and target were touched in the same daily candle, stop is assumed first.",
         "OI chain is previous-session end-of-day OI; it is not a historic intraday option chain.",
-        "This sample covers 2026-04 onward to apply consistent April 2026 charges and current Tuesday expiry schedule.",
+        "This sample covers 2026-01 onward; exchange fee and STT schedules are applied according to effective dates, and Tuesday expiry applies.",
         "No news/FII/DII archive is included in this premium replay."],
       "variants":variants,"trades":all_trades,"unique_chain_keys":len(needed),
       "api_calls":len(needed)*2,"cache_dir":str(CACHE),"elapsed_seconds":round(time.time()-t0,1)}
