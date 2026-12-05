@@ -89,6 +89,19 @@ async function getQuote(env, symbol) {
   if (quote.ltp === null) throw new Error("CA Trader quote response did not contain a recognised LTP field. Raw response shape: " + JSON.stringify(raw).slice(0, 450));
   return quote;
 }
+async function getNews(env, symbol, limit = 40) {
+  const s = String(symbol || "NIFTY").toUpperCase().replace(/[^A-Z0-9_-]/g, "");
+  if (!SYMBOLS.includes(s)) throw new Error("Supported index symbols: " + SYMBOLS.join(", "));
+  const n = Math.max(10, Math.min(80, Number(limit) || 40));
+  return caRequest(env, "/api/news/unified?symbol=" + encodeURIComponent(s) + "&limit=" + n);
+}
+function freshness(asOf) {
+  if (!asOf) return { age_seconds: null, freshness: "UNKNOWN", note: "No source timestamp supplied" };
+  const t = Date.parse(asOf);
+  if (!Number.isFinite(t)) return { age_seconds: null, freshness: "UNKNOWN", note: "Unparseable source timestamp" };
+  const age = Math.max(0, Math.round((Date.now() - t) / 1000));
+  return { age_seconds: age, freshness: age <= 90 ? "RECENT_SOURCE_TIMESTAMP" : age <= 900 ? "AGING" : "STALE_OR_CLOSED_SESSION", note: "Timestamp age only; exchange session status must also be checked" };
+}
 function money(v) { return v === null ? "N/A" : "₹" + Number(v).toLocaleString("en-IN", { maximumFractionDigits: 2 }); }
 function quoteText(q) {
   return "📊 <b>" + q.symbol + " — " + money(q.ltp) + "</b>\n" +
@@ -98,7 +111,8 @@ function quoteText(q) {
     " (" + (q.change_pct === null ? "N/A" : (q.change_pct > 0 ? "+" : "") + q.change_pct + "%") + ")\n" +
     "Volume: " + (q.volume === null ? "N/A" : Number(q.volume).toLocaleString("en-IN")) + "\n" +
     "Source: " + q.source + (q.as_of ? "\nAs of: " + q.as_of : "") +
-    "\n<i>Read-only data. Verify live market status before acting.</i>";
+    "\nTimestamp check: " + freshness(q.as_of).freshness +
+    "\n<i>Timestamp age is not proof of a live exchange tick. Verify market session before acting.</i>";
 }
 async function telegram(env, chatId, text) {
   if (!env.TELEGRAM_BOT_TOKEN) throw new Error("Telegram bot token is not configured");
@@ -206,6 +220,47 @@ async function handleTelegram(env, update) {
     } catch (e) { await telegram(env, chatId, "⚠️ Option chain unavailable: " + e.message); }
     return;
   }
+  if (c === "/news") {
+    const s = String(arg || "NIFTY").toUpperCase();
+    if (!SYMBOLS.includes(s)) { await telegram(env, chatId, "Supported indices: " + SYMBOLS.join(", ")); return; }
+    try {
+      const d = await getNews(env, s, 40);
+      const events = Array.isArray(d.events) ? d.events : [];
+      const lines = events.slice(0, 12).map((n, i) => {
+        const title = String(n.headline || n.event || "Untitled").slice(0, 180);
+        const summary = String(n.summary || "").slice(0, 260);
+        const source = String(n.source || "Source unavailable").slice(0, 80);
+        const published = n.published_at || "Timestamp unavailable";
+        const sentiment = String(n.sentiment || "unclassified").toUpperCase();
+        const url = n.url ? String(n.url) : "";
+        return (i + 1) + ". <b>" + title.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;") + "</b> [" + sentiment + "]\n" +
+          (summary ? summary.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;") + "\n" : "") +
+          source + " · " + published + (url ? "\n" + url : "");
+      });
+      await telegram(env, chatId, "📰 <b>" + s + " MARKET NEWS</b>\nEvents received: " + events.length + "\n\n" +
+        (lines.join("\n\n") || "No material news returned by the source.") +
+        "\n\n<i>Check original source and publication time. News sentiment is classification, not a trade signal.</i>");
+    } catch(e) { await telegram(env, chatId, "⚠️ News unavailable: " + e.message); }
+    return;
+  }
+  if (c === "/analysis") {
+    const s = String(arg || "NIFTY").toUpperCase();
+    if (!SYMBOLS.includes(s)) { await telegram(env, chatId, "Supported indices: " + SYMBOLS.join(", ")); return; }
+    try {
+      const results = await Promise.allSettled([
+        caRequest(env, "/api/recommendations/" + encodeURIComponent(s)),
+        getOptionChain(env, s),
+        getNews(env, s, 20),
+        getQuote(env, s)
+      ]);
+      const labels = ["MODEL SETUP","OPTION CHAIN","NEWS","QUOTE"];
+      const blocks = results.map((r,i) => labels[i] + ": " + (r.status === "fulfilled" ? compactData(r.value, i===2?1100:1250) : "UNAVAILABLE — " + r.reason.message));
+      const msg = "📚 <b>" + s + " MULTI-SOURCE ANALYSIS</b>\n\n" + blocks.join("\n\n") +
+        "\n\n<i>This is a source aggregation, not yet the complete indicator/pattern pack. Confirm timestamps and session. No automatic orders.</i>";
+      await telegram(env, chatId, msg.slice(0,3900));
+    } catch(e) { await telegram(env, chatId, "⚠️ Analysis unavailable: " + e.message); }
+    return;
+  }
   if (c === "/setup") {
     const s = String(arg || "NIFTY").toUpperCase();
     if (!SYMBOLS.includes(s)) { await telegram(env, chatId, "Supported indices: " + SYMBOLS.join(", ")); return; }
@@ -246,12 +301,22 @@ export default {
       service:"MIDS", telegram:!!env.TELEGRAM_BOT_TOKEN, gemini:!!env.GEMINI_API_KEY,
       caTraderToken:!!env.CA_MCP_TOKEN, kv:!!env.MIDS_KV, tradingMode:"manual only", supportedQuoteSymbols:SYMBOLS
     });
-    if (request.method === "GET" && ["/api/quote", "/api/options", "/api/setups", "/api/backtest"].includes(url.pathname)) {
+    if (request.method === "GET" && ["/api/quote", "/api/options", "/api/setups", "/api/backtest", "/api/news", "/api/analysis"].includes(url.pathname)) {
       const supplied = request.headers.get("x-mids-admin") || url.searchParams.get("key") || "";
       if (!env.MIDS_ADMIN_SECRET || supplied !== env.MIDS_ADMIN_SECRET) return json({ error:"Unauthorized" },401);
       const symbol = url.searchParams.get("symbol") || "NIFTY";
       try {
         if (url.pathname === "/api/quote") return json(await getQuote(env, symbol));
+        if (url.pathname === "/api/news") return json(await getNews(env, symbol, Number(url.searchParams.get("limit") || 40)));
+        if (url.pathname === "/api/analysis") {
+          const results = await Promise.allSettled([
+            caRequest(env, "/api/recommendations/" + encodeURIComponent(symbol)),
+            getOptionChain(env, symbol),
+            getNews(env, symbol, 20),
+            getQuote(env, symbol)
+          ]);
+          return json({ symbol, generated_at: new Date().toISOString(), components: Object.fromEntries(["setup","option_chain","news","quote"].map((k,i)=>[k,results[i].status==="fulfilled"?results[i].value:{error:results[i].reason.message}])), completeness: "partial_source_aggregation", note: "Full indicator and pattern pack is not yet exposed through this Worker API." });
+        }
         if (!SYMBOLS.includes(String(symbol).toUpperCase())) return json({error:"Supported index symbols: " + SYMBOLS.join(", ")},400);
         if (url.pathname === "/api/options") return json(await getOptionChain(env, symbol));
         if (url.pathname === "/api/setups") return json(await getRecommendationHistory(env, symbol, Number(url.searchParams.get("limit") || 8)));
