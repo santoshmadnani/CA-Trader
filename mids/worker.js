@@ -164,12 +164,23 @@ async function handleTelegram(env, update) {
     if (!SYMBOLS.includes(s)) { await telegram(env, chatId, "Supported indices: " + SYMBOLS.join(", ")); return; }
     try {
       const d = unwrap(await caRequest(env, "/api/options/" + encodeURIComponent(s) + "/chain"));
-      const rows = d.items || d.chain || d.options || [];
-      const pcr = num(d.pcr, d.put_call_ratio);
+      // CA Trader returns { spot, expiry, pcr, strikes:[{strike,call,put}] }.
+      const rows = Array.isArray(d.strikes) ? d.strikes :
+        (Array.isArray(d.items) ? d.items : Array.isArray(d.chain) ? d.chain : Array.isArray(d.options) ? d.options : []);
       const spot = num(d.spot, d.underlying_ltp, d.ltp);
-      await telegram(env, chatId, "🧮 <b>" + s + " OPTION CHAIN</b>\nSpot: " + money(spot) +
-        "\nPCR: " + (pcr === null ? "N/A" : pcr) + "\nRows received: " + (Array.isArray(rows) ? rows.length : "unknown") +
-        "\nExpiry: " + (d.expiry || "API default") + "\nRaw chain summary only; verify strike/OI fields in CA Trader.");
+      const callOi = rows.reduce((sum, row) => sum + (num(row.call?.oi) || 0), 0);
+      const putOi = rows.reduce((sum, row) => sum + (num(row.put?.oi) || 0), 0);
+      const pcr = num(d.pcr, d.pcr_oi, d.put_call_ratio) ?? (callOi > 0 ? +(putOi / callOi).toFixed(2) : null);
+      const nearest = spot !== null && rows.length
+        ? rows.reduce((best, row) => Math.abs(num(row.strike) - spot) < Math.abs(num(best.strike) - spot) ? row : best, rows[0])
+        : null;
+      const atm = nearest ? "\\nNearest strike: " + num(nearest.strike) +
+        " | CE LTP/OI: " + money(num(nearest.call?.ltp)) + "/" + (num(nearest.call?.oi) ?? "N/A") +
+        " | PE LTP/OI: " + money(num(nearest.put?.ltp)) + "/" + (num(nearest.put?.oi) ?? "N/A") : "";
+      await telegram(env, chatId, "🧮 <b>" + s + " OPTION CHAIN</b>\\nSpot: " + money(spot) +
+        "\\nPCR (OI): " + (pcr === null ? "N/A" : pcr) + "\\nRows received: " + rows.length +
+        "\\nExpiry: " + (d.expiry || "API default") + atm +
+        "\\nSource: CA Trader / Upstox. Confirm expiry and timestamp before use.");
     } catch (e) { await telegram(env, chatId, "⚠️ Option chain unavailable: " + e.message); }
     return;
   }
