@@ -180,7 +180,7 @@ async function handleTelegram(env, update) {
   const c = (cmd || "").toLowerCase().split("@")[0];
   if (c === "/start" || c === "/help") {
     await telegram(env, chatId, "🤖 <b>MIDS — Market Intelligence & Decision System</b>\n\n" +
-      "/quote NIFTY — index quote\n/quote BANKNIFTY\n/quote SENSEX\n/options NIFTY — option chain summary\n/setup NIFTY — current recommendation endpoint\n/status — service status\n\n" +
+      "/quote NIFTY — index quote\n/quote BANKNIFTY\n/quote SENSEX\n/options NIFTY — option chain summary\n/setup NIFTY — current model setup\n/analysis BANKNIFTY — setup + option chain + news + quote\n/news BANKNIFTY — latest market news\n/setups BANKNIFTY — recorded setups\n/backtest BANKNIFTY — historical backtest\n/status — service status\n\n" +
       "Scheduled reports: 7:30 AM and 8:30 AM IST on weekdays (requires MIDS_KV binding).\nManual trading only. This bot never places orders.");
     return;
   }
