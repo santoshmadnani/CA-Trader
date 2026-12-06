@@ -11548,7 +11548,7 @@ def _emit_new_call(symbol: str, pid: str, p: dict[str, Any], telegram: bool = Tr
         "risk": p.get("risk"), "rr": p.get("rr_t1"), "valid_until": p.get("valid_until"),
         "score": p.get("score"), "gate": p.get("gate"), "factor_rows": factor_rows,
         "higher_timeframes": p.get("higher_timeframes") or [], "inputs": p.get("inputs") or {},
-        "option": p.get("option") or None, "as_of": p.get("as_of"), "source": "Upstox candles + Upstox option chain",
+        "option": p.get("option") or None, "as_of": p.get("as_of"), "source": "Upstox candles + Upstox option chain", "market_open": True,
         "confidence_pct": cf.get("pct") if cf.get("available") else None, "confidence_n": cf.get("n"),
         "track_record": {k: track.get(k) for k in ("filled", "t1_hit_rate", "expectancy_r", "expectancy_r_net", "fill_rate") if track.get(k) is not None},
         "edge": edge.get("label") if isinstance(edge, dict) else edge,
