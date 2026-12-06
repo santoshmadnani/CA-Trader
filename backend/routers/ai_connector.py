@@ -1230,18 +1230,83 @@ async def execute_universal_query(payload: UniversalQueryIn, request: Request | 
             asyncio.create_task(_ensure_signal_backtest(sym))
             plans = reco.get("plans") or []
             summary_rows = []
+
+            def _report_num(value: Any, decimals: int = 2) -> str:
+                try:
+                    return f"{float(value):,.{decimals}f}"
+                except (TypeError, ValueError):
+                    return "—"
+
             for plan in plans:
                 label = plan.get("label") or plan.get("horizon") or "Plan"
-                decision = plan.get("decision") or "NO_TRADE"
+                decision = str(plan.get("decision") or "NO_TRADE").upper()
+                timeframe = plan.get("timeframe") or "—"
                 if decision in ("BUY", "SELL") and not plan.get("expired"):
-                    summary_rows.append(
-                        f"{label} ({plan.get('timeframe')}): {decision}; entry "
-                        f"{plan.get('entry_low')}-{plan.get('entry_high')}; SL {plan.get('stop_loss')}; "
-                        f"T1 {plan.get('target_1')}; T2 {plan.get('target_2')}; valid until {plan.get('valid_until')}"
-                    )
+                    action = "BUY CALL" if decision == "BUY" else "BUY PUT"
+                    confidence = plan.get("confidence") or {}
+                    track = plan.get("track_record") or {}
+                    edge = plan.get("edge") or {}
+                    option = plan.get("option") or {}
+                    factors = plan.get("factors") or {}
+                    weights = plan.get("weights") or {}
+                    weight_sum = sum(float(v or 0) for v in weights.values()) or 1.0
+                    factor_names = {"trend": "Trend", "vwap": "VWAP", "momentum": "Momentum",
+                                    "structure": "Structure", "ma_crossover": "SMA crossover"}
+                    factor_parts = [
+                        f"{factor_names.get(k, k.replace('_', ' ').title())} {float(v):+.0f}/100 "
+                        f"({float(weights.get(k) or 0) / weight_sum * 100:.0f}% weight)"
+                        for k, v in factors.items()
+                    ]
+                    htf_parts = [
+                        str(x.get("text") or f"{x.get('timeframe', 'HTF')} bias {x.get('bias')}")
+                        for x in (plan.get("higher_timeframes") or [])
+                    ]
+                    lines = [
+                        f"{label.upper()} — {action} ({timeframe})",
+                        f"Signal score: {_report_num(plan.get('score'), 1)}/100  ·  Gate: ±{_report_num(plan.get('gate'), 1)}",
+                        f"Underlying entry zone: {_report_num(plan.get('entry_low'))} – {_report_num(plan.get('entry_high'))}",
+                        f"Stop-loss: {_report_num(plan.get('stop_loss'))}  ·  Target 1: {_report_num(plan.get('target_1'))}  ·  Target 2: {_report_num(plan.get('target_2'))}",
+                        f"Risk: {_report_num(plan.get('risk'))} points  ·  R:R to T1: {_report_num(plan.get('rr_t1'), 2)}",
+                    ]
+                    if option.get("symbol") and option.get("ltp") is not None:
+                        lines.extend([
+                            f"Option: {option.get('symbol')}  ·  Expiry: {option.get('expiry') or '—'}",
+                            f"Upstox option LTP: ₹{_report_num(option.get('ltp'))}",
+                            f"Indicative premium entry: ₹{_report_num(option.get('entry_low'))} – ₹{_report_num(option.get('entry_high'))}",
+                            f"Premium SL: ₹{_report_num(option.get('stop_loss'))}  ·  Premium T1/T2: ₹{_report_num(option.get('target_1'))} / ₹{_report_num(option.get('target_2'))}",
+                            "Premium levels are delta/gamma projections; verify live premium before entry. Theta and IV changes are excluded.",
+                        ])
+                    else:
+                        lines.append("Option contract/premium: unavailable from Upstox; no executable options entry is being quoted.")
+                    if confidence.get("available"):
+                        lines.append(f"Estimated T1-before-stop: {confidence.get('pct')}% (backtest n={confidence.get('n')}; 95% interval {_report_num(confidence.get('ci_low'), 1)}–{_report_num(confidence.get('ci_high'), 1)}%)")
+                    if track:
+                        lines.append(
+                            f"Track record: T1 hit {_report_num(track.get('t1_hit_rate'), 1)}% of {track.get('filled', '—')} filled backtests"
+                            f"  ·  Net expectancy {_report_num(track.get('expectancy_r_net'), 2)}R"
+                        )
+                    edge_label = edge.get("label") if isinstance(edge, dict) else edge
+                    if edge_label:
+                        lines.append(f"Edge grade: {edge_label}")
+                    if factor_parts:
+                        lines.append("Factor breakdown: " + "  ·  ".join(factor_parts))
+                    if htf_parts:
+                        lines.append("Higher-timeframe confirmation: " + "  ·  ".join(htf_parts))
+                    if plan.get("reason"):
+                        lines.append("Engine note: " + str(plan.get("reason")))
+                    lines.append(f"Valid until: {plan.get('valid_until') or '—'}")
+                    summary_rows.append("\n".join(lines))
                 else:
-                    summary_rows.append(f"{label} ({plan.get('timeframe')}): {decision} — {plan.get('reason') or 'No confirmed setup'}")
-            summary = f"Official CA Trader plans for {sym}: " + (" | ".join(summary_rows) if summary_rows else "No plan data available from Upstox.")
+                    summary_rows.append(
+                        f"{label.upper()} ({timeframe}) — {decision}\n"
+                        f"Score: {_report_num(plan.get('score'), 1)} / gate ±{_report_num(plan.get('gate'), 1)}\n"
+                        f"Reason: {plan.get('reason') or 'No confirmed setup'}"
+                    )
+
+            summary = (
+                f"OFFICIAL CA TRADER PLANS — {sym}\n\n"
+                + ("\n\n".join(summary_rows) if summary_rows else "No plan data available from Upstox.")
+            )
             if not reco.get("market_open"):
                 summary += " Market is closed; plans use the latest completed Upstox candles."
             return {
