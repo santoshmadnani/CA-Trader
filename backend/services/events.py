@@ -253,7 +253,7 @@ def _fmt_call_new(d: dict[str, Any]) -> tuple[str, str]:
         f"<b>Underlying entry zone:</b> {px(d.get('entry_low'))} – {px(d.get('entry_high'))}",
         f"🎯 <b>Target 1</b> {px(d.get('target_1'))}   ·   <b>Target 2</b> {px(d.get('target_2'))}",
         f"🛑 <b>Stop-loss</b> {px(d.get('stop_loss'))}   ·   Risk {px(d.get('risk'))} points",
-        f"<b>Signal score:</b> {sgn(d.get('score'), 1)} / gate ±{px(d.get('gate'), 0)}",
+        f"<b>Signal score:</b> {sgn(d.get('score'), 1)} / gate ±{px(d.get('gate'))}",
     ]
     option = d.get("option") or {}
     if option.get("symbol") and option.get("ltp") is not None:
@@ -274,7 +274,7 @@ def _fmt_call_new(d: dict[str, Any]) -> tuple[str, str]:
         exp = track.get("expectancy_r_net")
         if exp is None:
             exp = track.get("expectancy_r")
-        lines.append(f"<b>Backtest:</b> T1 hit {px(hit, 1)}% · n={n if n is not None else '—'} · net expectancy {sgn(exp, 2)}R")
+        lines.append(f"<b>Backtest:</b> T1 hit {px(hit)}% · n={n if n is not None else '—'} · net expectancy {sgn(exp, 2)}R")
     if d.get("edge"):
         lines.append(f"<b>Edge grade:</b> {esc(d['edge'])}")
     factors = d.get("factor_rows") or []
