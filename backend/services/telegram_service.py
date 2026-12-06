@@ -175,6 +175,54 @@ async def send_telegram_msg(
     """Asynchronously dispatches message to Telegram in worker thread to avoid blocking event loop."""
     return await asyncio.to_thread(_sync_send_telegram, bot_token, chat_id, text, parse_mode, reply_markup)
 
+def _sync_send_telegram_photo(
+    bot_token: str,
+    chat_id: str,
+    image_bytes: bytes,
+    caption: str = "",
+    parse_mode: str = "HTML"
+) -> Tuple[bool, str]:
+    """Send a generated PNG summary to Telegram using sendPhoto."""
+    if not bot_token or not chat_id or not image_bytes:
+        return False, "Bot token, chat ID, and image are required."
+    clean_token = str(bot_token).strip().strip('"\\'')
+    if "api.telegram.org/bot" in clean_token:
+        clean_token = clean_token.split("api.telegram.org/bot")[-1].split("/")[0].strip()
+    if clean_token.lower().startswith("bot") and ":" in clean_token:
+        clean_token = clean_token[3:].strip()
+    if "****" in clean_token or "•" in clean_token or ":" not in clean_token:
+        return False, "Invalid or incomplete Telegram Bot Token."
+    clean_chat_id = str(chat_id).strip().strip('"\\'')
+    url = f"https://api.telegram.org/bot{clean_token}/sendPhoto"
+    try:
+        response = _HTTP.post(
+            url,
+            data={"chat_id": clean_chat_id, "caption": str(caption or "")[:1024], "parse_mode": parse_mode},
+            files={"photo": ("ca-trader-trade-summary.png", image_bytes, "image/png")},
+            timeout=15.0,
+        )
+        payload = response.json()
+        if response.status_code == 200 and payload.get("ok"):
+            return True, "Trade summary image sent successfully."
+        return False, str(payload.get("description") or f"HTTP {response.status_code}")
+    except requests.exceptions.Timeout:
+        return False, "Telegram photo upload timed out."
+    except Exception as exc:
+        logger.warning("Telegram photo dispatch error: %s", exc)
+        return False, str(exc)
+
+
+async def send_telegram_photo(
+    bot_token: str,
+    chat_id: str,
+    image_bytes: bytes,
+    caption: str = "",
+    parse_mode: str = "HTML"
+) -> Tuple[bool, str]:
+    """Asynchronously send a generated trade-summary image without blocking the event loop."""
+    return await asyncio.to_thread(_sync_send_telegram_photo, bot_token, chat_id, image_bytes, caption, parse_mode)
+
+
 async def edit_telegram_msg(
     bot_token: str,
     chat_id: str,
