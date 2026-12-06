@@ -1128,14 +1128,51 @@ async function handleTelegram(env, update) {
   const c = (cmd || "").toLowerCase().split("@")[0];
   if (c === "/start" || c === "/help") {
     await telegram(env, chatId, "🤖 <b>MIDS — Market Intelligence & Decision System</b>\n\n" +
-      "/quote NIFTY — formatted index quote\n/options NIFTY — option-chain summary\n/setup NIFTY — formatted trade plan\n/analysis NIFTY — pre-market forecast + full market report + opening trade plan\n/news BANKNIFTY — latest market news\n/setups BANKNIFTY — readable recorded setup history\n/backtest BANKNIFTY — concise historical statistics\n/status — service status\n\n" +
+      "/quote NIFTY — formatted index quote\n/options NIFTY — option-chain summary\n/setup NIFTY — official trade plan report\n/analysis NIFTY — full research report + summary image\n/selftest NIFTY — independent report and image pipeline test\n/news BANKNIFTY — latest market news\n/setups BANKNIFTY — recorded setup history\n/backtest BANKNIFTY — historical statistics\n/learning — latest Gemini research review\n/diagnostics — recent pipeline logs\n/status — service status\n\n" +
       "Scheduled reports: 7:30 AM and 8:30 AM IST on NSE trading weekdays only; weekends and exchange holidays are suppressed.\nOptions buying analysis only. Manual execution only; this bot never places orders.");
     return;
   }
   if (c === "/status") {
-    await telegram(env, chatId, "MIDS API: online\nCA Trader token: " + (env.CA_MCP_TOKEN ? "configured" : "missing") +
+    await telegram(env, chatId, "MIDS API: online · " + MIDS_VERSION +
+      "\nCA Trader token: " + (env.CA_MCP_TOKEN ? "configured" : "missing") +
       "\nGemini: " + (env.GEMINI_API_KEY ? "configured" : "not configured") +
-      "\nKV: " + (env.MIDS_KV ? "bound" : "not bound") + "\nMode: manual only");
+      "\nKV: " + (env.MIDS_KV ? "bound" : "not bound") +
+      "\nLive scanner: " + (String(env.MIDS_LIVE_ALERTS || "true").toLowerCase() === "false" ? "disabled" : "enabled · every 2 minutes in NSE hours") +
+      "\nDaily Gemini research review: 5:30 PM IST on NSE weekdays" +
+      "\nSummary images: enabled when the renderer is reachable" +
+      "\nMode: options analysis only · manual execution");
+    return;
+  }
+  if (c === "/diagnostics") {
+    try { await telegram(env, chatId, "<b>MIDS recent diagnostics</b>\n\n" + await diagnosticsText(env, 10)); }
+    catch (error) { await telegram(env, chatId, "Diagnostics unavailable: " + escapeHtml(error.message)); }
+    return;
+  }
+  if (c === "/learning") {
+    try {
+      const saved = await env.MIDS_KV?.get("learning:latest");
+      const record = saved ? JSON.parse(saved) : null;
+      await telegram(env, chatId, record
+        ? "<b>MIDS daily research review</b> · " + escapeHtml(dateTimeIST(record.generated_at)) + "\n\n" +
+          escapeHtml(record.gemini_review || "No review text") +
+          "\n\n<i>Research hypotheses only. No live parameters were changed.</i>"
+        : "No daily Gemini research review has been stored yet.");
+    } catch (error) { await telegram(env, chatId, "Learning journal unavailable: " + escapeHtml(error.message)); }
+    return;
+  }
+  if (c === "/selftest") {
+    const s = String(arg || "NIFTY").toUpperCase();
+    if (!SYMBOLS.includes(s)) { await telegram(env, chatId, "Supported indices: " + SYMBOLS.join(", ")); return; }
+    try {
+      const report = await buildSymbolReport(env, s, "SELF-TEST REPORT");
+      await sendReport(env, chatId, report, "MIDS self-test · " + s);
+      await recordDiagnostic(env, { type: "selftest", ok: true, symbol: s, image_sent: report.image_sent });
+      await telegram(env, chatId, "✅ MIDS self-test finished. Text report sent; summary image " +
+        (report.image_sent ? "delivered." : "failed, see /diagnostics."));
+    } catch (error) {
+      await recordDiagnostic(env, { type: "selftest", ok: false, symbol: s, error: String(error?.message || error) });
+      await telegram(env, chatId, "❌ MIDS self-test failed: " + escapeHtml(error.message));
+    }
     return;
   }
   if (c === "/quote") {
@@ -1247,18 +1284,23 @@ async function handleTelegram(env, update) {
   await telegram(env, chatId, "Unknown command. Send /help for available commands.");
 }
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (request.method === "GET" && url.pathname === "/health") return json({ status:"online", service:"MIDS API", tradingMode:"manual only" });
+    if (request.method === "GET" && url.pathname === "/health") return json({ status:"online", service:"MIDS API", version:MIDS_VERSION, tradingMode:"manual only" });
     if (request.method === "GET" && url.pathname === "/api/status") return json({
-      service:"MIDS", telegram:!!env.TELEGRAM_BOT_TOKEN, gemini:!!env.GEMINI_API_KEY,
-      caTraderToken:!!env.CA_MCP_TOKEN, kv:!!env.MIDS_KV, tradingMode:"manual only", supportedQuoteSymbols:SYMBOLS
+      service:"MIDS", version:MIDS_VERSION, telegram:!!env.TELEGRAM_BOT_TOKEN, gemini:!!env.GEMINI_API_KEY,
+      caTraderToken:!!env.CA_MCP_TOKEN, kv:!!env.MIDS_KV,
+      liveScanner:!!env.MIDS_KV && String(env.MIDS_LIVE_ALERTS || "true").toLowerCase() !== "false",
+      scheduledReports:["07:30 IST","08:30 IST"], liveScanCadence:"2 minutes during regular NSE session",
+      dailyGeminiReview:"17:30 IST", tradingMode:"manual only", supportedQuoteSymbols:SYMBOLS
     });
-    if (request.method === "GET" && ["/api/quote", "/api/options", "/api/setups", "/api/backtest", "/api/news", "/api/analysis", "/api/pre-market"].includes(url.pathname)) {
+    if (request.method === "GET" && ["/api/quote", "/api/options", "/api/setups", "/api/backtest", "/api/news", "/api/analysis", "/api/pre-market", "/api/diagnostics", "/api/learning"].includes(url.pathname)) {
       const supplied = request.headers.get("x-mids-admin") || url.searchParams.get("key") || "";
       if (!env.MIDS_ADMIN_SECRET || supplied !== env.MIDS_ADMIN_SECRET) return json({ error:"Unauthorized" },401);
       const symbol = url.searchParams.get("symbol") || "NIFTY";
       try {
+        if (url.pathname === "/api/diagnostics") return json({ generated_at:new Date().toISOString(), items:await readDiagnostics(env, Number(url.searchParams.get("limit") || 20)) });
+        if (url.pathname === "/api/learning") return json({ generated_at:new Date().toISOString(), latest:JSON.parse(await env.MIDS_KV?.get("learning:latest") || "null") });
         if (url.pathname === "/api/quote") return json(await getQuote(env, symbol));
         if (url.pathname === "/api/news") return json(await getNews(env, symbol, Number(url.searchParams.get("limit") || 40)));
         if (url.pathname === "/api/pre-market") {
@@ -1280,15 +1322,39 @@ export default {
     if (request.method === "POST" && url.pathname === "/telegram/webhook") {
       const secret = request.headers.get("x-telegram-bot-api-secret-token") || "";
       if (!env.TELEGRAM_WEBHOOK_SECRET || secret !== env.TELEGRAM_WEBHOOK_SECRET) return json({error:"Unauthorized"},401);
-      try { const update = await request.json(); await handleTelegram(env, update); return json({ok:true}); }
-      catch(e) { return json({error:e.message},500); }
+      try {
+        const update = await request.json();
+        const updateId = update?.update_id;
+        if (env.MIDS_KV && updateId !== undefined) {
+          const key = "webhook:update:" + updateId;
+          if (await env.MIDS_KV.get(key)) return json({ ok:true, duplicate:true });
+          await env.MIDS_KV.put(key, "1", { expirationTtl: 60 * 60 * 24 * 7 });
+        }
+        ctx.waitUntil(handleTelegram(env, update).catch(async error => {
+          await recordDiagnostic(env, { type:"telegram_webhook", ok:false, error:String(error?.message || error).slice(0,500) });
+        }));
+        return json({ok:true, accepted:true});
+      } catch(e) { return json({error:e.message},500); }
     }
     return json({ error:"Not found" },404);
   },
   async scheduled(event, env, ctx) {
     const cron = event.cron;
-    const label = cron === "0 2 * * 1-5" ? "7:30 AM IST PRE-MARKET" :
-      cron === "0 3 * * 1-5" ? "8:30 AM IST INDIA OUTLOOK" : "SCHEDULED";
-    ctx.waitUntil(sendIndexReport(env, label));
+    if (cron === "*/2 3-10 * * 1-5") {
+      ctx.waitUntil(runLiveRecommendationScan(env).catch(error =>
+        recordDiagnostic(env, { type:"live_scan", ok:false, error:String(error?.message || error).slice(0,500) })
+      ));
+      return;
+    }
+    if (cron === "0 12 * * 1-5") {
+      ctx.waitUntil(runDailyLearningReview(env).catch(error =>
+        recordDiagnostic(env, { type:"daily_learning", ok:false, error:String(error?.message || error).slice(0,500) })
+      ));
+      return;
+    }
+    const label = cron === "0 2,3 * * 1-5" ? "Scheduled market outlook" : "Scheduled MIDS report";
+    ctx.waitUntil(sendIndexReport(env, label).catch(error =>
+      recordDiagnostic(env, { type:"scheduled_report", ok:false, error:String(error?.message || error).slice(0,500) })
+    ));
   }
 };
