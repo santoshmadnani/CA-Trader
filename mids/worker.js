@@ -13,6 +13,63 @@ const json = (data, status = 200) => new Response(JSON.stringify(data), {
   status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }
 });
 const safe = (v) => v === undefined || v === null || v === "" ? null : v;
+const MIDS_VERSION = "2026-12-07-quality-pass-1";
+const DIAGNOSTIC_TTL = 60 * 60 * 24 * 14;
+
+async function recordDiagnostic(env, fields = {}) {
+  const entry = { ts: new Date().toISOString(), service: "MIDS", version: MIDS_VERSION, ...fields };
+  console.log("MIDS_DIAGNOSTIC " + JSON.stringify(entry));
+  try {
+    if (env?.MIDS_KV) {
+      const sortable = entry.ts.replace(/[^0-9]/g, "").padEnd(17, "0");
+      const suffix = (typeof crypto !== "undefined" && crypto.randomUUID)
+        ? crypto.randomUUID().slice(0, 8) : String(Math.floor(Math.random() * 1e8));
+      await env.MIDS_KV.put("diag:" + sortable + ":" + suffix, JSON.stringify(entry), { expirationTtl: DIAGNOSTIC_TTL });
+    }
+  } catch (error) {
+    console.log("MIDS_DIAGNOSTIC_STORE_ERROR " + String(error?.message || error));
+  }
+  return entry;
+}
+
+async function measured(env, name, task, context = {}) {
+  const started = Date.now();
+  try {
+    const value = await task();
+    await recordDiagnostic(env, { type: "stage", stage: name, ok: true, duration_ms: Date.now() - started, ...context });
+    return { status: "fulfilled", value, duration_ms: Date.now() - started };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    await recordDiagnostic(env, { type: "stage", stage: name, ok: false, duration_ms: Date.now() - started, error: reason.slice(0, 500), ...context });
+    return { status: "rejected", reason: new Error(reason), duration_ms: Date.now() - started };
+  }
+}
+
+function humanizeField(value) {
+  const raw = String(value ?? "").replace(/_/g, " ").replace(/\\s+/g, " ").trim();
+  if (!raw) return "Unavailable";
+  const special = {
+    "us ret": "US market return", "sma": "SMA", "rsi": "RSI", "vwap": "VWAP",
+    "oi": "Open interest", "pcr": "Put-call ratio", "iv": "Implied volatility",
+    "adx": "ADX", "macd": "MACD"
+  };
+  const key = raw.toLowerCase();
+  if (special[key]) return special[key];
+  return raw.replace(/\\b\\w/g, ch => ch.toUpperCase())
+    .replace(/\\bUs\\b/g, "US").replace(/\\bSma\\b/g, "SMA").replace(/\\bRsi\\b/g, "RSI")
+    .replace(/\\bVwap\\b/g, "VWAP").replace(/\\bOi\\b/g, "OI").replace(/\\bPcr\\b/g, "PCR")
+    .replace(/\\bIv\\b/g, "IV").replace(/\\bAdx\\b/g, "ADX").replace(/\\bMacd\\b/g, "MACD");
+}
+
+function dateTimeIST(value) {
+  if (!value) return "N/A";
+  const time = Date.parse(value);
+  if (!Number.isFinite(time)) return String(value);
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: IST, dateStyle: "medium", timeStyle: "medium"
+  }).format(new Date(time)) + " IST";
+}
+
 const num = (...values) => {
   for (const v of values) { const n = Number(v); if (v !== null && v !== undefined && v !== "" && Number.isFinite(n)) return n; }
   return null;
@@ -114,47 +171,112 @@ function quoteText(q) {
     "\nTimestamp check: " + freshness(q.as_of).freshness +
     "\n<i>Timestamp age is not proof of a live exchange tick. Verify market session before acting.</i>";
 }
-async function telegram(env, chatId, text) {
-  if (!env.TELEGRAM_BOT_TOKEN) throw new Error("Telegram bot token is not configured");
-  const paragraphs = String(text).split(/\n\n/);
+function splitTelegramChunks(text, limit = 3500) {
+  const blocks = String(text).replace(/\\r\\n/g, "\\n").split(/\\n{2,}/).filter(Boolean);
   const chunks = [];
   let current = "";
-  for (const paragraph of paragraphs) {
-    const candidate = current ? current + "\n\n" + paragraph : paragraph;
-    if (candidate.length > 3900 && current) {
-      chunks.push(current);
-      current = paragraph;
-    } else {
-      current = candidate;
+  for (const block of blocks) {
+    const parts = block.length <= limit ? [block] : block.split("\\n");
+    for (const part of parts) {
+      if (part.length > limit) throw new Error("A single Telegram report line exceeds the safe message length.");
+      const candidate = current ? current + "\\n\\n" + part : part;
+      if (candidate.length > limit && current) { chunks.push(current); current = part; }
+      else current = candidate;
     }
   }
   if (current) chunks.push(current);
+  return chunks;
+}
+
+async function telegram(env, chatId, text) {
+  if (!env.TELEGRAM_BOT_TOKEN) throw new Error("Telegram bot token is not configured");
+  const chunks = splitTelegramChunks(text);
   const results = [];
-  for (const chunk of chunks) {
-    if (chunk.length > 4000) throw new Error("A Telegram report section exceeds the safe message length.");
+  for (let index = 0; index < chunks.length; index++) {
     const r = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendMessage", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, text: chunk, parse_mode: "HTML", disable_web_page_preview: true }),
-      signal: AbortSignal.timeout(10000)
+      body: JSON.stringify({ chat_id: chatId, text: chunks[index], parse_mode: "HTML", disable_web_page_preview: true }),
+      signal: AbortSignal.timeout(15000)
     });
     const d = await r.json();
-    if (!r.ok || !d.ok) throw new Error(d.description || "Telegram send failed");
+    if (!r.ok || !d.ok) {
+      await recordDiagnostic(env, { type: "telegram", stage: "sendMessage", ok: false, chunk: index + 1, total_chunks: chunks.length, error: d.description || "Telegram send failed" });
+      throw new Error(d.description || "Telegram send failed");
+    }
     results.push(d);
   }
+  await recordDiagnostic(env, { type: "telegram", stage: "sendMessage", ok: true, chunks: chunks.length, characters: String(text).length });
   return results[results.length - 1];
 }
-async function geminiSummary(env, prompt) {
+
+async function telegramPhoto(env, chatId, photoUrl, caption = "MIDS market snapshot") {
+  if (!env.TELEGRAM_BOT_TOKEN) throw new Error("Telegram bot token is not configured");
+  if (!photoUrl) throw new Error("Summary-image URL was not generated");
+  const r = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendPhoto", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ chat_id: chatId, photo: photoUrl, caption: String(caption).slice(0, 900), parse_mode: "HTML" }),
+    signal: AbortSignal.timeout(20000)
+  });
+  const d = await r.json();
+  if (!r.ok || !d.ok) {
+    await recordDiagnostic(env, { type: "telegram", stage: "sendPhoto", ok: false, error: d.description || "Telegram photo delivery failed" });
+    throw new Error(d.description || "Telegram photo delivery failed");
+  }
+  await recordDiagnostic(env, { type: "telegram", stage: "sendPhoto", ok: true });
+  return d;
+}
+
+async function sendReport(env, chatId, report, caption = "MIDS market snapshot") {
+  await telegram(env, chatId, report.message);
+  try {
+    await telegramPhoto(env, chatId, report.imageUrl, caption);
+    report.image_sent = true;
+  } catch (error) {
+    report.image_sent = false;
+    await recordDiagnostic(env, { type: "image", stage: "delivery", ok: false, error: String(error?.message || error).slice(0, 400) });
+    await telegram(env, chatId, "⚠️ Summary image could not be delivered in this run. The complete text report was sent; the failure has been logged.");
+  }
+  return report;
+}
+
+async function geminiSummary(env, prompt, maxOutputTokens = 320) {
   if (!env.GEMINI_API_KEY) return "AI summary unavailable: GEMINI_API_KEY is not configured.";
   const configuredModel = String(env.GEMINI_MODEL || "").trim();
   const model = (!configuredModel || configuredModel === "gemini-2.5-flash") ? "gemini-3.5-flash-lite" : configuredModel;
   const url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + encodeURIComponent(env.GEMINI_API_KEY);
   const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.2, maxOutputTokens: 320 } }),
-    signal: AbortSignal.timeout(20000) });
+    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.15, maxOutputTokens } }),
+    signal: AbortSignal.timeout(25000) });
   const d = await r.json();
   if (!r.ok) throw new Error("Gemini HTTP " + r.status + ": " + JSON.stringify(d).slice(0, 250));
-  return d.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("\n") || "No AI summary returned.";
+  return d.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("\\n") || "No AI summary returned.";
 }
+
+async function geminiAgentDesk(env, marketData) {
+  if (!env.GEMINI_API_KEY) return "Gemini analyst agents unavailable: API key is not configured.";
+  const evidence = JSON.stringify(marketData).slice(0, 8500);
+  const roles = [
+    ["Trend and price-action analyst", "Assess trend, SMA alignment, VWAP and support/resistance. State what is aligned, conflicting or unavailable."],
+    ["Momentum and volatility analyst", "Assess RSI, momentum, volatility and regime. Do not infer volatility indicators that are absent."],
+    ["Derivatives analyst", "Assess option-chain, PCR, open-interest and premium information only where explicitly present. Otherwise state unavailable."],
+    ["Macro and event analyst", "Assess global markets, currency, yields, commodities and news only where present. Distinguish delayed feeds from live data."]
+  ];
+  const results = await Promise.all(roles.map(async ([name, task]) => {
+    try {
+      const text = await geminiSummary(env,
+        "You are the " + name + ". " + task +
+        " Use only the JSON evidence. Do not invent prices, catalysts, option Greeks, levels or statistics. " +
+        "Return two concise sentences: one finding and one limitation or confirmation. Do not issue a trade instruction.\\n" + evidence,
+        130);
+      return "<b>" + escapeHtml(name) + "</b>\\n" + escapeHtml(text.slice(0, 380));
+    } catch (error) {
+      await recordDiagnostic(env, { type: "gemini_agent", agent: name, ok: false, error: String(error?.message || error).slice(0, 300) });
+      return "<b>" + escapeHtml(name) + "</b>\\nUnavailable: " + escapeHtml(String(error?.message || error).slice(0, 180));
+    }
+  }));
+  return results.join("\\n\\n");
+}
+
 async function getRecommendationHistory(env, symbol, limit = 8) {
   const s = SYMBOLS.includes(String(symbol || "").toUpperCase()) ? String(symbol).toUpperCase() : "NIFTY";
   const n = Math.max(1, Math.min(20, Number(limit) || 8));
