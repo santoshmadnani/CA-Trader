@@ -19,6 +19,8 @@ jobs:
           node-version: "22"
       - name: Check Worker JavaScript syntax
         run: node --check mids/worker.js
+      - name: Run Worker unit tests
+        run: node --test mids/tests/worker.test.mjs
       - name: Verify report, image, scanner and diagnostics are present
         run: |
           grep -q 'async function createSummaryImage' mids/worker.js
