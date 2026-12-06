@@ -871,6 +871,234 @@ async function buildSymbolReport(env, symbol, label) {
   if (imageResult.status === "fulfilled") imageBytes = imageResult.value;
   return { symbol: s, message, imageBytes, marketData, image_sent: null };
 }
+
+function midsAlertQualifies(plan) {
+  const reasons = [];
+  const side = String(plan?.decision || "").toUpperCase();
+  if (!["BUY", "SELL"].includes(side) || plan?.expired || plan?.available === false) {
+    return { ok: false, reasons: ["Not a current BUY/SELL setup"] };
+  }
+  const option = plan.option || {};
+  const requiredPremiums = ["entry_low", "entry_high", "stop_loss", "target_1", "target_2"];
+  if (!option.symbol || !(num(option.ltp) > 0) || requiredPremiums.some(k => !(num(option[k]) > 0))) {
+    return { ok: false, reasons: ["Verified option contract and complete premium levels are required"] };
+  }
+  const edge = plan.edge || {};
+  if (["FAILING", "NEGATIVE"].includes(String(edge.grade || "").toUpperCase())) {
+    return { ok: false, reasons: ["Historical edge grade is " + edge.grade] };
+  }
+  const score = num(plan.score), gate = num(plan.gate);
+  if (score === null || gate === null || Math.abs(score) < Math.abs(gate) + 20) {
+    return { ok: false, reasons: ["Score does not clear the strict 20-point margin over the plan gate"] };
+  }
+  const want = side === "BUY" ? 1 : -1;
+  const htf = Array.isArray(plan.higher_timeframes) ? plan.higher_timeframes : [];
+  if (!htf.length || !htf.every(h => num(h.bias) !== null && num(h.bias) * want > 0)) {
+    return { ok: false, reasons: ["Higher timeframes do not all confirm the direction"] };
+  }
+  const track = plan.track_record || {};
+  const sample = num(track.filled ?? track.signals) || 0;
+  const hit = num(track.t1_hit_rate);
+  const net = num(track.expectancy_r_net);
+  const gross = num(track.expectancy_r);
+  const expectancy = net !== null ? net : gross;
+  if (sample < 50) return { ok: false, reasons: ["Backtest sample is below 50 filled signals"] };
+  if (hit === null || hit < 60) return { ok: false, reasons: ["T1-before-stop hit rate is below 60% or unavailable"] };
+  if (expectancy === null || expectancy < 0.05) return { ok: false, reasons: ["Net expectancy is below +0.05R or unavailable"] };
+  const context = plan.context || {}, contextStats = track.context || {};
+  for (const [dim, label] of [["tod", "time-of-day"], ["vol", "volatility"]]) {
+    const bucket = contextStats[dim]?.[context[dim]] || {};
+    if ((num(bucket.n) || 0) >= 15) {
+      const bucketEdge = num(bucket.exp_net ?? bucket.exp);
+      if (bucketEdge !== null && bucketEdge <= 0) {
+        return { ok: false, reasons: ["Historical " + label + " bucket has non-positive expectancy"] };
+      }
+    }
+  }
+  return {
+    ok: true,
+    reasons: [
+      "Score " + signedText(score, 1) + " clears the required gate",
+      "All higher timeframes agree",
+      "T1 hit rate " + numberText(hit, 1) + "% from " + sample + " filled backtests",
+      "Net expectancy " + signedText(expectancy, 2) + "R"
+    ]
+  };
+}
+
+function liveAlertSignature(symbol, plan) {
+  const option = plan.option || {};
+  return [
+    symbol, plan.horizon, plan.decision, option.symbol, option.expiry,
+    option.entry_low, option.entry_high, option.stop_loss, option.target_1, option.target_2,
+    plan.valid_until
+  ].map(x => x ?? "").join("|");
+}
+
+function buildLiveAlertMessage(symbol, plan, reasons) {
+  const side = plan.decision === "BUY" ? "BUY CALL" : "BUY PUT";
+  const option = plan.option || {};
+  const factors = plan.factors || {}, weights = plan.weights || {};
+  const factorNames = ["trend", "vwap", "momentum", "structure", "ma_crossover"];
+  const factorLine = factorNames.filter(k => num(factors[k]) !== null).map(k =>
+    humanizeField(k) + " " + signedText(factors[k], 0) +
+    (num(weights[k]) !== null ? " (" + numberText(num(weights[k]) * 100, 0) + "% weight)" : "")
+  ).join(" · ");
+  const htf = (plan.higher_timeframes || []).map(x => humanizeField(x.timeframe || "HTF") + ": " + signedText(x.bias, 0)).join(" · ");
+  const track = plan.track_record || {};
+  return [
+    "🚨 <b>MIDS high-conviction alert · " + escapeHtml(symbol) + "</b>",
+    "<b>" + side + "</b> · " + escapeHtml(humanizeField(plan.horizon || "Trade plan")) + " · " + escapeHtml(plan.timeframe || "Timeframe N/A"),
+    "<b>Option contract:</b> " + escapeHtml(option.symbol) + " · Expiry " + escapeHtml(option.expiry || "N/A"),
+    "<b>Premium LTP:</b> " + money(option.ltp) + " · <b>Entry:</b> " + money(option.entry_low) + "–" + money(option.entry_high),
+    "<b>Premium stop:</b> " + money(option.stop_loss) + " · <b>T1:</b> " + money(option.target_1) + " · <b>T2:</b> " + money(option.target_2),
+    "<b>Underlying zone:</b> " + money(plan.entry_low) + "–" + money(plan.entry_high) + " · <b>Stop:</b> " + money(plan.stop_loss),
+    "<b>Signal score:</b> " + signedText(plan.score, 1) + "/100 · Gate ±" + numberText(plan.gate, 0),
+    "<b>Indicator contributions:</b> " + escapeHtml(factorLine || "Unavailable"),
+    "<b>Higher-timeframe confirmation:</b> " + escapeHtml(htf || "Unavailable"),
+    "<b>Historical record:</b> T1 hit " + numberText(track.t1_hit_rate, 1) + "% · n=" + (track.filled ?? track.signals ?? "N/A") +
+      " · Net expectancy " + signedText(track.expectancy_r_net ?? track.expectancy_r, 2) + "R",
+    "<b>Validity:</b> " + escapeHtml(dateTimeIST(plan.valid_until)),
+    "<b>Passed filters:</b> " + escapeHtml(reasons.join("; ")),
+    "<i>High-conviction screening is not a guarantee. Verify the live option quote and spreads before manual execution. MIDS never places orders.</i>"
+  ].join("\\n\\n");
+}
+
+async function runLiveRecommendationScan(env) {
+  const started = Date.now();
+  if (!env.MIDS_KV || !env.TELEGRAM_BOT_TOKEN) {
+    await recordDiagnostic(env, { type: "live_scan", ok: false, reason: "Telegram/KV not configured" });
+    return;
+  }
+  if (String(env.MIDS_LIVE_ALERTS || "true").toLowerCase() === "false") {
+    await recordDiagnostic(env, { type: "live_scan", ok: true, skipped: "MIDS_LIVE_ALERTS=false" });
+    return;
+  }
+  if (!isRegularNseSessionTime()) {
+    await recordDiagnostic(env, { type: "live_scan", ok: true, skipped: "Outside regular NSE session" });
+    return;
+  }
+  const chatId = await env.MIDS_KV.get("telegram_chat_id");
+  if (!chatId) {
+    await recordDiagnostic(env, { type: "live_scan", ok: false, reason: "No Telegram chat registered" });
+    return;
+  }
+  const sessionResult = await measured(env, "live_scan_market_session", () => getMarketSession(env, "NSE_EQ"));
+  if (sessionResult.status !== "fulfilled" || sessionResult.value?.active !== true) {
+    await recordDiagnostic(env, { type: "live_scan", ok: true, skipped: "Authoritative NSE session is not active" });
+    return;
+  }
+  const dateKey = todayIST();
+  const countKey = "alerts:count:" + dateKey;
+  let sentToday = Number(await env.MIDS_KV.get(countKey) || 0);
+  const maxPerDay = 10;
+  let evaluated = 0, qualified = 0, sent = 0;
+  const reasons = {};
+  for (const symbol of SYMBOLS) {
+    const result = await measured(env, "live_scan_plans", () => getOfficialPlans(env, symbol), { symbol });
+    if (result.status !== "fulfilled") continue;
+    const plans = Array.isArray(result.value?.plans) ? result.value.plans : [];
+    for (const plan of plans) {
+      evaluated++;
+      const check = midsAlertQualifies(plan);
+      if (!check.ok) {
+        const key = check.reasons[0] || "Unknown filter";
+        reasons[key] = (reasons[key] || 0) + 1;
+        continue;
+      }
+      qualified++;
+      if (sentToday >= maxPerDay) break;
+      const signature = liveAlertSignature(symbol, plan);
+      const key = "alert:last:" + symbol + ":" + plan.horizon;
+      if (await env.MIDS_KV.get(key) === signature) continue;
+      const message = buildLiveAlertMessage(symbol, plan, check.reasons);
+      try {
+        await telegram(env, chatId, message);
+        try {
+          const bytes = await createSummaryImage(env, symbol, {
+            symbol, mode: "live", plans: [{ ...plan, horizon: plan.label || plan.horizon }]
+          });
+          await telegramPhoto(env, chatId, bytes, "MIDS live setup · " + symbol + " · " + humanizeField(plan.horizon));
+        } catch (imageError) {
+          await recordDiagnostic(env, { type: "image", stage: "live_alert", ok: false, symbol, error: String(imageError?.message || imageError).slice(0, 350) });
+          await telegram(env, chatId, "Summary image unavailable for this alert; the complete trade levels are in the text above.");
+        }
+        await env.MIDS_KV.put(key, signature, { expirationTtl: 60 * 60 * 8 });
+        sentToday++;
+        sent++;
+        await env.MIDS_KV.put(countKey, String(sentToday), { expirationTtl: 60 * 60 * 36 });
+        await recordDiagnostic(env, { type: "live_alert", ok: true, symbol, horizon: plan.horizon, side: plan.decision, signature });
+      } catch (error) {
+        await recordDiagnostic(env, { type: "live_alert", ok: false, symbol, horizon: plan.horizon, error: String(error?.message || error).slice(0, 400) });
+      }
+    }
+    if (sentToday >= maxPerDay) break;
+  }
+  await recordDiagnostic(env, {
+    type: "live_scan", ok: true, evaluated, qualified, sent, sent_today: sentToday,
+    max_per_day: maxPerDay, suppressed_by_reason: reasons, duration_ms: Date.now() - started
+  });
+}
+
+async function runDailyLearningReview(env) {
+  const started = Date.now();
+  if (!env.MIDS_KV) return;
+  if (!env.GEMINI_API_KEY) {
+    await recordDiagnostic(env, { type: "daily_learning", ok: false, reason: "Gemini API key not configured" });
+    return;
+  }
+  const session = await getMarketSession(env, "NSE_EQ");
+  if (!session || session.is_holiday === true || String(session.reason || "").toLowerCase() === "weekend") {
+    await recordDiagnostic(env, { type: "daily_learning", ok: true, skipped: "Holiday or weekend" });
+    return;
+  }
+  const symbols = SYMBOLS;
+  const datasets = await Promise.all(symbols.map(async symbol => {
+    const [history, backtest] = await Promise.all([
+      measured(env, "learning_history", () => getRecommendationHistory(env, symbol, 20), { symbol }),
+      measured(env, "learning_backtest", () => getBacktest(env, symbol, 100), { symbol })
+    ]);
+    return {
+      symbol,
+      recommendation_history: history.status === "fulfilled" ? history.value : { unavailable: history.reason?.message },
+      latest_backtest: backtest.status === "fulfilled" ? backtest.value : { unavailable: backtest.reason?.message }
+    };
+  }));
+  const prompt = "Act as a daily multi-agent market research committee for Indian index options. Review ONLY the supplied MIDS/CA Trader data. " +
+    "Separate agents: (1) trend/price-action researcher, (2) momentum/volatility researcher, (3) derivatives researcher, (4) macro/news researcher, " +
+    "(5) risk and model-validation challenger. For each, state evidence, uncertainty and one testable hypothesis. " +
+    "Then list up to three backtests to run next, with entry rule, exit rule, timeframe and required sample. " +
+    "Do not invent numbers, do not claim an indicator exists if absent, and do not instruct a live trade. " +
+    "This is a research journal only: never change production parameters or alert thresholds. " +
+    "Finish with a short model-risk summary.\n" + JSON.stringify(datasets).slice(0, 14000);
+  const analysis = await geminiSummary(env, prompt, 1100);
+  const result = {
+    generated_at: new Date().toISOString(), session, symbols: datasets, gemini_review: analysis,
+    policy: "Research hypotheses only. Changes require chronological out-of-sample testing and explicit deployment approval.",
+    elapsed_ms: Date.now() - started
+  };
+  await env.MIDS_KV.put("learning:latest", JSON.stringify(result), { expirationTtl: 60 * 60 * 24 * 90 });
+  await env.MIDS_KV.put("learning:" + todayIST(), JSON.stringify(result), { expirationTtl: 60 * 60 * 24 * 90 });
+  await recordDiagnostic(env, { type: "daily_learning", ok: true, symbols: symbols.length, duration_ms: Date.now() - started });
+  const chatId = await env.MIDS_KV.get("telegram_chat_id");
+  if (chatId) {
+    const message = "🧠 <b>MIDS daily research review</b>\n\n" + escapeHtml(analysis) +
+      "\n\n<i>Research journal only. Gemini does not change production weights or live alert gates. Any candidate improvement must pass a chronological out-of-sample backtest after costs.</i>";
+    await telegram(env, chatId, message);
+  }
+}
+
+async function readDiagnostics(env, limit = 12) {
+  if (!env.MIDS_KV) return [];
+  const n = Math.max(1, Math.min(50, Number(limit) || 12));
+  const listing = await env.MIDS_KV.list({ prefix: "diag:", limit: 100 });
+  const keys = (listing.keys || []).map(x => x.name).sort().reverse().slice(0, n);
+  const rows = await Promise.all(keys.map(async name => {
+    try { return JSON.parse(await env.MIDS_KV.get(name)); } catch { return null; }
+  }));
+  return rows.filter(Boolean);
+}
+
 async function sendIndexReport(env, label) {
   if (!env.MIDS_KV) throw new Error("Bind a Cloudflare KV namespace named MIDS_KV to enable scheduled Telegram reports.");
   const chatId = await env.MIDS_KV.get("telegram_chat_id");
