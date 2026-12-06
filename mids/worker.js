@@ -200,9 +200,7 @@ async function getDailyHistory(env, symbol) {
   if (!SYMBOLS.includes(s)) throw new Error("Unsupported index symbol: " + s);
   return caRequest(env, "/api/mcp/historical/" + encodeURIComponent(s) + "?timeframe=1D&days=120");
 }
-async function getPreMarketData(env, symbol) {
-  return caAction(env, "pre_market", symbol, {}, 60000);
-}
+
 function escapeHtml(value) {
   return String(value === undefined || value === null ? "" : value)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
