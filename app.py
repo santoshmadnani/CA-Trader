@@ -11798,7 +11798,7 @@ _TG_KIND_FLAG = {"news": "notify_news", "risk": "notify_risk"}
 
 
 async def _dispatch_events_once() -> int:
-    rows = db_exec("SELECT id, ts, kind, severity, symbol, title, body FROM app_events WHERE tg='QUEUED' ORDER BY id LIMIT 25", [], "all") or []
+    rows = db_exec("SELECT id, ts, kind, severity, symbol, title, body, data_json FROM app_events WHERE tg='QUEUED' ORDER BY id LIMIT 25", [], "all") or []
     if not rows:
         return 0
     cfg = _tg_event_cfg()
@@ -11824,10 +11824,27 @@ async def _dispatch_events_once() -> int:
         while _TG_SENT_TIMES and t - _TG_SENT_TIMES[0] > 60:
             _TG_SENT_TIMES.popleft()
         if len(_TG_SENT_TIMES) >= EVENTS.MAX_PER_MINUTE:
-            break   # flood guard: the rest stay queued for the next pass
+            break
         stamp = datetime.fromisoformat(r["ts"]).astimezone(IST).strftime("%H:%M:%S")
         text = f"<b>{r['title']}</b>\n{r['body'] or ''}\n<i>{stamp} IST · CA Trader</i>"
-        okk, err = await send_telegram_msg(cfg["bot_token"], cfg["chat_id"], text, "HTML")
+        if r.get("kind") == "call_new":
+            try:
+                from backend.services.telegram_service import send_telegram_photo
+                event_data = json.loads(r.get("data_json") or "{}")
+                png = EVENTS.render_trade_summary_image(event_data)
+            except Exception as exc:
+                log.debug("trade summary image render failed: %s", safe_text(exc))
+                png = None
+            if png:
+                caption = f"<b>{r['title']}</b>\n<i>{stamp} IST · CA Trader</i>"
+                okk, err = await send_telegram_photo(cfg["bot_token"], cfg["chat_id"], png, caption, "HTML")
+                if not okk:
+                    log.warning("Telegram trade-card photo failed; sending text fallback: %s", safe_text(err))
+                    okk, err = await send_telegram_msg(cfg["bot_token"], cfg["chat_id"], text, "HTML")
+            else:
+                okk, err = await send_telegram_msg(cfg["bot_token"], cfg["chat_id"], text, "HTML")
+        else:
+            okk, err = await send_telegram_msg(cfg["bot_token"], cfg["chat_id"], text, "HTML")
         _TG_SENT_TIMES.append(t)
         db_exec("UPDATE app_events SET tg=?, tg_note=?, tg_at=? WHERE id=?", ["SENT" if okk else "FAILED", None if okk else str(err)[:200], now_iso(), r["id"]])
         sent += int(okk)
