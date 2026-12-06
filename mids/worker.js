@@ -467,7 +467,7 @@ function newsItems(payload) {
     : Array.isArray(x?.items) ? x.items
     : Array.isArray(x?.articles) ? x.articles
     : Array.isArray(x?.news) ? x.news : [];
-  return rows.slice().sort((a, b) => String(b.published_at || b.timestamp || "").localeCompare(String(a.published_at || a.timestamp || ""))).slice(0, 2);
+  return rows.slice().sort((a, b) => String(b.published_at || b.timestamp || "").localeCompare(String(a.published_at || a.timestamp || ""))).slice(0, 6);
 }
 
 async function getPreMarketData(env, symbol) {
@@ -562,7 +562,7 @@ function formatPreMarketOutlook(data, symbol) {
     "Data: Upstox daily + 5m gap/morning history; Upstox daily/hourly + India VIX in the next-session model; S&P 500 return and global context use delayed Yahoo Finance.",
     "Session state: " + escapeHtml(session.reason || session.session || "closed") + ". Trading forecast is for the next verified session."
   ];
-  return lines.join("\n");
+  return lines.join("\n\n");
 }
 
 function planFactorText(plan) {
@@ -882,7 +882,7 @@ async function sendIndexReport(env, label) {
   if (session.is_holiday || String(session.reason || "").toLowerCase() === "weekend") return;
   for (const symbol of SYMBOLS) {
     const message = await buildSymbolReport(env, symbol, label);
-    await telegram(env, chatId, message);
+    await sendReport(env, chatId, message, "MIDS " + symbol + " " + label);
   }
 }
 
@@ -968,7 +968,7 @@ async function handleTelegram(env, update) {
     if (!SYMBOLS.includes(s)) { await telegram(env, chatId, "Supported indices: " + SYMBOLS.join(", ")); return; }
     try {
       const label = c === "/setup" ? "ON-DEMAND SETUP" : "ON-DEMAND FULL REPORT";
-      await telegram(env, chatId, await buildSymbolReport(env, s, label));
+      await sendReport(env, chatId, await buildSymbolReport(env, s, label), "MIDS " + s + " market summary");
     } catch (e) { await telegram(env, chatId, "⚠️ MIDS report unavailable: " + escapeHtml(e.message)); }
     return;
   }
@@ -1040,7 +1040,7 @@ export default {
           return json({
             symbol,
             generated_at: new Date().toISOString(),
-            report: await buildSymbolReport(env, symbol, "AUTHENTICATED API PREVIEW")
+            report: (await buildSymbolReport(env, symbol, "AUTHENTICATED API PREVIEW")).message
           });
         }
         if (!SYMBOLS.includes(String(symbol).toUpperCase())) return json({error:"Supported index symbols: " + SYMBOLS.join(", ")},400);
