@@ -297,45 +297,49 @@ function planReportBlock(plan) {
   const liveSide = plan?.available && !expired && ["BUY", "SELL"].includes(decisionRaw);
   const option = liveSide && plan?.option && num(plan.option.ltp) !== null ? plan.option : null;
   const recommendation = !liveSide ? "NO TRADE" : decisionRaw === "BUY" ? "BUY CALL" : "BUY PUT";
-  const entry = option ? money(option.entry_low) + " – " + money(option.entry_high) : "N/A — verified option-premium levels unavailable";
+  const entry = option ? money(option.entry_low) + "–" + money(option.entry_high) : "N/A — no verified option-premium levels";
   const t1 = option ? money(option.target_1) : "N/A";
   const t2 = option ? money(option.target_2) : "N/A";
   const sl = option ? money(option.stop_loss) : "N/A";
-  const contract = option ? [option.symbol || option.strike, option.option_type].filter(Boolean).join(" ") : "No verified contract";
-  const score = num(plan?.score);
-  const gate = num(plan?.gate);
-  const confidence = plan?.confidence;
+  const contract = option ? [option.symbol || option.strike, option.option_type].filter(Boolean).join(" ") : "";
+  const score = num(plan?.score), gate = num(plan?.gate);
+  const confidence = plan?.confidence || {};
   const track = plan?.track_record || {};
-  const hist = confidence?.available
-    ? numberText(confidence.pct, 1) + "% estimated T1-before-stop rate after fill; n=" + (confidence.n ?? "N/A") +
-      "; 95% Wilson interval " + numberText(confidence.ci_low, 1) + "–" + numberText(confidence.ci_high, 1) + "%; " +
-      ((confidence.from && confidence.to) ? confidence.from + " to " + confidence.to : "period N/A")
-    : (confidence?.reason || "Historical hit-rate sample not available yet");
-  const edge = plan?.edge ? (plan.edge.grade || "N/A") + " — " + (plan.edge.label || plan.edge.why || "") : "N/A";
+  const measuredRate = num(track.t1_hit_rate, confidence.base_pct);
+  const sample = track.filled ?? confidence.n ?? "N/A";
+  const ci = confidence.available ? " · 95% CI " + numberText(confidence.ci_low, 0) + "–" + numberText(confidence.ci_high, 0) + "%" : "";
+  const netExp = num(track.expectancy_r_net, confidence.expectancy_net_r);
+  const backtestLine = measuredRate === null
+    ? "Backtest T1-before-SL: unavailable (sample " + sample + ")"
+    : "Backtest T1-before-SL: " + numberText(measuredRate, 1) + "% (n=" + sample + ")" +
+      (confidence.available ? "; adjusted estimate " + numberText(confidence.pct, 1) + "%" + ci : "") +
+      "; net expectancy " + (netExp === null ? "N/A" : signedText(netExp, 2) + "R");
+  const names = { trend: "Trend", vwap: "VWAP", momentum: "Mom", structure: "Structure", ma_crossover: "SMA cross" };
+  const factorParts = [];
+  for (const key of ["trend", "vwap", "momentum", "structure", "ma_crossover"]) {
+    const fs = num(plan?.factors?.[key]), wt = num(plan?.weights?.[key]);
+    if (fs !== null && wt !== null && wt > 0) factorParts.push(names[key] + " " + signedText(fs, 0) + "×" + Math.round(wt * 100) + "%");
+  }
   const tfMa = plan?.ma_crossover?.timeframe || {};
   const maLine = tfMa.available
-    ? "Timeframe SMA7/20/50: " + [tfMa.sma7, tfMa.sma20, tfMa.sma50].map(x => x === null || x === undefined ? "N/A" : numberText(x)).join(" / ") +
-      " (" + (tfMa.alignment || "N/A") + ")"
-    : "Timeframe SMA7/20/50: unavailable";
-  const confidenceLine = confidence?.available
-    ? "Backtest: " + hist + "; expectancy after costs " + (confidence.expectancy_net_r === null || confidence.expectancy_net_r === undefined ? "N/A" : signedText(confidence.expectancy_net_r, 2) + "R") +
-      "; filled trades " + (track.filled ?? confidence.n ?? "N/A")
-    : "Backtest: " + hist + (track.filled !== undefined ? "; filled trades " + track.filled : "");
+    ? "SMA7/20/50 (" + (tfMa.timeframe || tf) + "): " + [tfMa.sma7, tfMa.sma20, tfMa.sma50].map(x => x === null || x === undefined ? "N/A" : numberText(x)).join("/") +
+      " · " + (tfMa.alignment || "mixed")
+    : "Timeframe SMA crossover: unavailable";
+  const basis = planBasis(plan).slice(0, 145);
+  const edgeLabel = plan?.edge?.grade || "UNPROVEN";
   return [
     "<b>" + escapeHtml(horizon) + " · " + escapeHtml(tf) + "</b>",
-    "Recommendation: <b>" + escapeHtml(recommendation) + "</b>" + (expired ? " (previous entry window expired)" : ""),
-    "Entry: " + escapeHtml(entry) + (option ? " · Contract: " + escapeHtml(contract) + " · Premium LTP: " + money(option.ltp) : ""),
-    "Target 1: " + escapeHtml(t1) + " · Target 2: " + escapeHtml(t2) + " · Target 3: N/A (official engine provides T1/T2 only)",
-    "Stop loss: " + escapeHtml(sl),
-    "Underlying reference (not option premium): " + (liveSide ? money(plan.entry_low) + " – " + money(plan.entry_high) : "N/A"),
-    "Score: " + (score === null ? "N/A" : signedText(score, 1) + "/100") + (gate === null ? "" : " · Trade gate ±" + numberText(gate, 0)),
-    "Factor scores × weight: " + escapeHtml(planFactorText(plan)),
+    "Recommendation: <b>" + escapeHtml(recommendation) + "</b>" + (expired ? " · expired" : ""),
+    "Entry: " + escapeHtml(entry) + (option ? " · " + escapeHtml(contract) + " · premium LTP " + money(option.ltp) : ""),
+    "Target 1: " + escapeHtml(t1) + " · Target 2: " + escapeHtml(t2) + " · Target 3: N/A (engine supplies T1/T2 only)",
+    "Stop loss: " + escapeHtml(sl) + (plan?.valid_until && liveSide ? " · valid till " + escapeHtml(String(plan.valid_until).slice(11, 16)) + " IST" : ""),
+    "Model score: " + (score === null ? "N/A" : signedText(score, 1) + "/100") + (gate === null ? "" : " · gate ±" + numberText(gate, 0)),
+    "Factor score × weight: " + escapeHtml(factorParts.join(" · ") || "Unavailable"),
     escapeHtml(maLine),
-    escapeHtml(confidenceLine),
-    "Edge grade: " + escapeHtml(edge),
-    "Basis: " + escapeHtml(planBasis(plan).slice(0, 210)),
-    option?.basis ? "<i>Option premium levels are delta/gamma estimates; theta and implied-volatility changes are not included.</i>" : ""
-  ].filter(Boolean).join("\n");
+    escapeHtml(backtestLine),
+    "Edge: " + escapeHtml(edgeLabel),
+    "Basis: " + escapeHtml(basis)
+  ].join("\n");
 }
 async function buildSymbolReport(env, symbol, label) {
   const s = String(symbol || "").toUpperCase();
