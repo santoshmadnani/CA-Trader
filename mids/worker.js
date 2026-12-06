@@ -295,11 +295,15 @@ function formatPreMarketOutlook(data, symbol) {
   const pUp = num(p.p_up), pGapUp = num(p.p_gap_up);
   const bias = pUp === null ? "UNAVAILABLE" : pUp >= 57 ? "BULLISH" : pUp <= 43 ? "BEARISH" : "NEUTRAL / RANGE";
   const gapBias = pGapUp === null ? "UNAVAILABLE" : pGapUp >= 57 ? "GAP-UP LEAN" : pGapUp <= 43 ? "GAP-DOWN LEAN" : "FLAT / UNCLEAR";
-  const gapSampleSide = pGapUp === null ? null : pGapUp >= 50 ? up : down;
+  const gapSampleSide = pGapUp === null ? null : pGapUp >= 57 ? up : pGapUp <= 43 ? down : null;
   const gapMedian = num(gapSampleSide?.median_gap_pct);
   const refClose = num(p.close);
-  const typicalGapSigned = gapMedian === null ? null : (pGapUp >= 50 ? gapMedian : -gapMedian);
+  const typicalGapSigned = gapMedian === null ? null : (pGapUp >= 57 ? gapMedian : -gapMedian);
   const estimatedOpen = refClose !== null && typicalGapSigned !== null ? refClose * (1 + typicalGapSigned / 100) : null;
+  const overallRecommendation = pUp === null ? "UNAVAILABLE — model probability missing"
+    : pUp >= 57 ? "BULLISH DAY LEAN — prefer confirmed CALL setups; avoid chasing a gap"
+    : pUp <= 43 ? "BEARISH DAY LEAN — prefer confirmed PUT setups; avoid chasing a gap"
+    : "NEUTRAL DAY LEAN — wait for opening-range and VWAP confirmation";
   const upFill = num(up.fill_pct), downFill = num(down.fill_pct);
   const weightedFill = pGapUp !== null && upFill !== null && downFill !== null
     ? (pGapUp * upFill + (100 - pGapUp) * downFill) / 100 : null;
@@ -319,9 +323,12 @@ function formatPreMarketOutlook(data, symbol) {
       : "Expected close analogue: " + money(closeModel.expected_close) +
         " · 20th–80th percentile: " + money(closeModel.low_20) + "–" + money(closeModel.high_80) +
         " · nearest historical sessions n=" + (closeModel.sample_size ?? "N/A");
-  const featureLines = Array.isArray(p.features)
-    ? p.features.slice(0, 4).map(x => String(x)).join(", ")
-    : (Array.isArray(p.up_drivers) ? p.up_drivers.slice(0, 3).map(x => x.feature + " " + signedText(x.effect, 2)).join(" · ") : "");
+  const driverLines = Array.isArray(p.p_up_drivers)
+    ? p.p_up_drivers.slice(0, 3).map(x => String(x.feature || "factor") + " " + signedText(x.effect, 2)).join(" · ")
+    : "N/A";
+  const gapDriverLines = Array.isArray(p.p_gap_up_drivers)
+    ? p.p_gap_up_drivers.slice(0, 3).map(x => String(x.feature || "factor") + " " + signedText(x.effect, 2)).join(" · ")
+    : "N/A";
   const globals = Array.isArray(data?.global_prices?.items) ? data.global_prices.items : [];
   const names = ["S&P 500", "Nasdaq", "Dow Jones", "Nikkei 225", "Hang Seng", "Brent crude", "USD/INR", "US 10-yr yield"];
   const globalRows = names.map(name => globals.find(x => x.name === name)).filter(Boolean).map(x =>
@@ -333,7 +340,9 @@ function formatPreMarketOutlook(data, symbol) {
     "<b>🌅 PRE-MARKET FORECAST · NEXT SESSION " + escapeHtml(String(forecast.for_date || "N/A")) + "</b>",
     "Forecast as of: " + escapeHtml(String(forecast.timestamp || "N/A")) + " · completed daily data through " + escapeHtml(String(sourceDate)),
     "Day direction: <b>" + escapeHtml(bias) + "</b> · model probability of higher close: " + pctText(pUp),
+    "Overall day recommendation: <b>" + escapeHtml(overallRecommendation) + "</b>",
     "Opening gap: <b>" + escapeHtml(gapBias) + "</b> · model gap-up probability: " + pctText(pGapUp),
+    "Leading model drivers · close direction: " + escapeHtml(driverLines) + " · gap direction: " + escapeHtml(gapDriverLines),
     "Historical typical gap on selected side: " + pctText(typicalGapSigned, 2) + " · indicative open anchor: " + money(estimatedOpen) +
       " (historical median gap size; not a live pre-open quote)",
     "Gap refill: " + (weightedFill === null ? "N/A" : pctText(weightedFill)) +
