@@ -47,13 +47,13 @@ function normalizeQuote(raw, symbol) {
     source: "CA Trader / Upstox"
   };
 }
-async function caRequest(env, path, init = {}) {
+async function caRequest(env, path, init = {}, timeoutMs = 12000) {
   if (!env.CA_MCP_TOKEN) throw new Error("CA_MCP_TOKEN is not configured");
   const headers = new Headers(init.headers || {});
   headers.set("X-API-Key", env.CA_MCP_TOKEN);
   headers.set("Accept", "application/json");
   if (init.body) headers.set("Content-Type", "application/json");
-  const response = await fetch("https://catrader.site" + path, { ...init, headers, signal: AbortSignal.timeout(12000) });
+  const response = await fetch("https://catrader.site" + path, { ...init, headers, signal: AbortSignal.timeout(timeoutMs) });
   const body = await response.text();
   let parsed; try { parsed = JSON.parse(body); } catch { parsed = { raw: body.slice(0, 500) }; }
   if (!response.ok) throw new Error("CA Trader returned HTTP " + response.status + ": " + JSON.stringify(parsed).slice(0, 300));
@@ -116,14 +116,32 @@ function quoteText(q) {
 }
 async function telegram(env, chatId, text) {
   if (!env.TELEGRAM_BOT_TOKEN) throw new Error("Telegram bot token is not configured");
-  const r = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendMessage", {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ chat_id: chatId, text, parse_mode: "HTML", disable_web_page_preview: true }),
-    signal: AbortSignal.timeout(10000)
-  });
-  const d = await r.json();
-  if (!r.ok || !d.ok) throw new Error(d.description || "Telegram send failed");
-  return d;
+  const paragraphs = String(text).split(/\n\n/);
+  const chunks = [];
+  let current = "";
+  for (const paragraph of paragraphs) {
+    const candidate = current ? current + "\n\n" + paragraph : paragraph;
+    if (candidate.length > 3900 && current) {
+      chunks.push(current);
+      current = paragraph;
+    } else {
+      current = candidate;
+    }
+  }
+  if (current) chunks.push(current);
+  const results = [];
+  for (const chunk of chunks) {
+    if (chunk.length > 4000) throw new Error("A Telegram report section exceeds the safe message length.");
+    const r = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendMessage", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId, text: chunk, parse_mode: "HTML", disable_web_page_preview: true }),
+      signal: AbortSignal.timeout(10000)
+    });
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.description || "Telegram send failed");
+    results.push(d);
+  }
+  return results[results.length - 1];
 }
 async function geminiSummary(env, prompt) {
   if (!env.GEMINI_API_KEY) return "AI summary unavailable: GEMINI_API_KEY is not configured.";
@@ -148,16 +166,18 @@ async function getBacktest(env, symbol, count = 100) {
   return caRequest(env, "/api/backtest/100-trades?symbol=" + encodeURIComponent(s) + "&timeframe=5m&count=" + n);
 }
 
-async function caAction(env, action, symbol, params = {}) {
+async function caAction(env, action, symbol, params = {}, timeoutMs = 12000) {
   const raw = await caRequest(env, "/api/mcp/query", {
     method: "POST",
     body: JSON.stringify({
       query: action === "setup" ? "Get official Upstox-backed scalp, intraday and swing trade plans for " + symbol
         : action === "analysis_pack" ? "Get the Upstox technical analysis pack for " + symbol
+        : action === "pre_market" ? "Get the walk-forward next-session forecast, actual Upstox gap-fill statistics and first-hour historical behaviour for " + symbol
+        : action === "global_prices" ? "Get delayed global market context"
         : "Get the official exchange session and holiday status",
       action, symbol, params
     })
-  });
+  }, timeoutMs);
   if (!raw || raw.success === false) {
     throw new Error(raw?.summary || raw?.data?.error || "CA Trader " + action + " request failed");
   }
@@ -179,6 +199,9 @@ async function getDailyHistory(env, symbol) {
   const s = String(symbol || "").toUpperCase().replace(/[^A-Z0-9_-]/g, "");
   if (!SYMBOLS.includes(s)) throw new Error("Unsupported index symbol: " + s);
   return caRequest(env, "/api/mcp/historical/" + encodeURIComponent(s) + "?timeframe=1D&days=120");
+}
+async function getPreMarketData(env, symbol) {
+  return caAction(env, "pre_market", symbol, {}, 60000);
 }
 function escapeHtml(value) {
   return String(value === undefined || value === null ? "" : value)
@@ -254,6 +277,93 @@ function newsItems(payload) {
     : Array.isArray(x?.news) ? x.news : [];
   return rows.slice().sort((a, b) => String(b.published_at || b.timestamp || "").localeCompare(String(a.published_at || a.timestamp || ""))).slice(0, 2);
 }
+
+async function getPreMarketData(env, symbol) {
+  return caAction(env, "pre_market", symbol, {}, 60000);
+}
+function pctText(v, digits = 1) {
+  const n = num(v);
+  return n === null ? "N/A" : n.toFixed(digits) + "%";
+}
+function formatPreMarketOutlook(data, symbol) {
+  const forecast = data?.forecast || {};
+  const p = forecast.prediction || {};
+  const validation = forecast.validation || {};
+  const gaps = data?.gap_statistics?.gap_refill || {};
+  const up = gaps.up_gaps || {};
+  const down = gaps.down_gaps || {};
+  const morning = data?.gap_statistics?.morning_0915_1100 || {};
+  const closeModel = p.close_analogue || {};
+  const pUp = num(p.p_up), pGapUp = num(p.p_gap_up);
+  const bias = pUp === null ? "UNAVAILABLE" : pUp >= 57 ? "BULLISH" : pUp <= 43 ? "BEARISH" : "NEUTRAL / RANGE";
+  const gapBias = pGapUp === null ? "UNAVAILABLE" : pGapUp >= 57 ? "GAP-UP LEAN" : pGapUp <= 43 ? "GAP-DOWN LEAN" : "FLAT / UNCLEAR";
+  const gapSampleSide = pGapUp === null ? null : pGapUp >= 50 ? up : down;
+  const gapMedian = num(gapSampleSide?.median_gap_pct);
+  const refClose = num(p.close);
+  const typicalGapSigned = gapMedian === null ? null : (pGapUp >= 50 ? gapMedian : -gapMedian);
+  const estimatedOpen = refClose !== null && typicalGapSigned !== null ? refClose * (1 + typicalGapSigned / 100) : null;
+  const upFill = num(up.fill_pct), downFill = num(down.fill_pct);
+  const weightedFill = pGapUp !== null && upFill !== null && downFill !== null
+    ? (pGapUp * upFill + (100 - pGapUp) * downFill) / 100 : null;
+  const dirVal = validation.direction || {};
+  const gapVal = validation.gap || {};
+  const range = p.expected_range || {};
+  const sourceDate = p.as_of || forecast.for_date || "N/A";
+  const openTrade = pUp !== null && pUp >= 57
+    ? "BUY CALL candidate — only after the first 15-minute opening-range high breaks and NIFTY holds above VWAP. Prefer a retest that holds; do not chase the opening candle."
+    : pUp !== null && pUp <= 43
+      ? "BUY PUT candidate — only after the first 15-minute opening-range low breaks and NIFTY remains below VWAP. Prefer a failed retest; do not chase the opening candle."
+      : "No strong pre-market directional edge. Between 9:30 and 11:00, take a CALL only on an opening-range high break above VWAP, or a PUT only on an opening-range low break below VWAP. If neither confirms, stand aside.";
+  const closeLine = closeModel.available === false
+    ? "Expected close analogue: unavailable"
+    : num(closeModel.expected_close) === null
+      ? "Expected close analogue: unavailable"
+      : "Expected close analogue: " + money(closeModel.expected_close) +
+        " · 20th–80th percentile: " + money(closeModel.low_20) + "–" + money(closeModel.high_80) +
+        " · nearest historical sessions n=" + (closeModel.sample_size ?? "N/A");
+  const featureLines = Array.isArray(p.features)
+    ? p.features.slice(0, 4).map(x => String(x)).join(", ")
+    : (Array.isArray(p.up_drivers) ? p.up_drivers.slice(0, 3).map(x => x.feature + " " + signedText(x.effect, 2)).join(" · ") : "");
+  const globals = Array.isArray(data?.global_prices?.items) ? data.global_prices.items : [];
+  const names = ["S&P 500", "Nasdaq", "Dow Jones", "Nikkei 225", "Hang Seng", "Brent crude", "USD/INR", "US 10-yr yield"];
+  const globalRows = names.map(name => globals.find(x => x.name === name)).filter(Boolean).map(x =>
+    x.name + ": " + (num(x.price) === null ? "N/A" : numberText(x.price, 2)) +
+    (num(x.pct) === null ? "" : " (" + signedText(x.pct, 2) + "%)")
+  );
+  const session = data?.market_session || {};
+  const lines = [
+    "<b>🌅 PRE-MARKET FORECAST · NEXT SESSION " + escapeHtml(String(forecast.for_date || "N/A")) + "</b>",
+    "Forecast as of: " + escapeHtml(String(forecast.timestamp || "N/A")) + " · completed daily data through " + escapeHtml(String(sourceDate)),
+    "Day direction: <b>" + escapeHtml(bias) + "</b> · model probability of higher close: " + pctText(pUp),
+    "Opening gap: <b>" + escapeHtml(gapBias) + "</b> · model gap-up probability: " + pctText(pGapUp),
+    "Historical typical gap on selected side: " + pctText(typicalGapSigned, 2) + " · indicative open anchor: " + money(estimatedOpen) +
+      " (historical median gap size; not a live pre-open quote)",
+    "Gap refill: " + (weightedFill === null ? "N/A" : pctText(weightedFill)) +
+      " weighted historical baseline · UP-gap fill " + pctText(upFill) + " (n=" + (up.sessions ?? "N/A") +
+      ") · DOWN-gap fill " + pctText(downFill) + " (n=" + (down.sessions ?? "N/A") + ")",
+    "Fill timing evidence: UP gaps by 10:00 " + pctText(up.filled_by_1000_pct) + ", by 11:00 " + pctText(up.filled_by_1100_pct) +
+      " · DOWN gaps by 10:00 " + pctText(down.filled_by_1000_pct) + ", by 11:00 " + pctText(down.filled_by_1100_pct),
+    closeLine,
+    "Indicative session range envelope: " + money(range.low) + "–" + money(range.high) +
+      " · historical coverage " + pctText(range.historical_coverage_pct),
+    "Walk-forward validation · direction: " + (dirVal.available ? dirVal.accuracy_pct + "% accuracy vs " + dirVal.baseline_pct +
+      "% baseline, test n=" + dirVal.test_days : (dirVal.reason || "N/A")),
+    "Walk-forward validation · gap direction: " + (gapVal.available ? gapVal.accuracy_pct + "% accuracy vs " + gapVal.baseline_pct +
+      "% baseline, test n=" + gapVal.test_days : (gapVal.reason || "N/A")),
+    "9:15–11:00 history: " + (morning.sessions ?? "N/A") + " sessions · positive " + pctText(morning.positive_pct) +
+      " · negative " + pctText(morning.negative_pct) + " · median move " + signedText(morning.median_return_points, 1) +
+      " points (" + pctText(morning.median_return_pct, 2) + ")",
+    "<b>BEST FIRST-TRADE PLAN (9:15–11:00)</b>",
+    escapeHtml(openTrade),
+    "Option strike, premium entry, SL and targets: set only after the opening range and live option chain are available. Pre-market quote is not a verified execution price.",
+    "<b>GLOBAL CONTEXT</b> · Yahoo Finance delayed: " + escapeHtml(globalRows.join(" · ") || "No global quotes available"),
+    "GIFT Nifty: not supplied by the connected CA Trader global-price feed; not inferred.",
+    "Data: Upstox daily + 5m gap/morning history; Upstox daily/hourly + India VIX in the next-session model; S&P 500 return and global context use delayed Yahoo Finance.",
+    "Session state: " + escapeHtml(session.reason || session.session || "closed") + ". Trading forecast is for the next verified session."
+  ];
+  return lines.join("\n");
+}
+
 function planFactorText(plan) {
   const factors = plan?.factors || {};
   const weights = plan?.weights || {};
@@ -289,14 +399,18 @@ function planBasis(plan) {
   if (conf?.notes?.length) bits.push(conf.notes.slice(0, 2).join("; "));
   return bits.join(" | ") || "No additional rationale returned by the official plan engine.";
 }
-function planReportBlock(plan) {
+function planReportBlock(plan, preMarketBias = null) {
   const horizon = String(plan?.label || plan?.horizon || "Plan");
   const tf = plan?.timeframe || "N/A";
   const decisionRaw = String(plan?.decision || "NO_TRADE").toUpperCase();
   const expired = !!plan?.expired;
   const liveSide = plan?.available && !expired && ["BUY", "SELL"].includes(decisionRaw);
   const option = liveSide && plan?.option && num(plan.option.ltp) !== null ? plan.option : null;
-  const recommendation = !liveSide ? "NO TRADE" : decisionRaw === "BUY" ? "BUY CALL" : "BUY PUT";
+  const recommendation = liveSide
+    ? (decisionRaw === "BUY" ? "BUY CALL" : "BUY PUT")
+    : preMarketBias === "UP" ? "BUY CALL BIAS — conditional after open"
+    : preMarketBias === "DOWN" ? "BUY PUT BIAS — conditional after open"
+    : preMarketBias ? "WAIT FOR OPENING-RANGE CONFIRMATION" : "NO TRADE";
   const entry = option ? money(option.entry_low) + "–" + money(option.entry_high) : "N/A — no verified option-premium levels";
   const t1 = option ? money(option.target_1) : "N/A";
   const t2 = option ? money(option.target_2) : "N/A";
@@ -333,6 +447,7 @@ function planReportBlock(plan) {
     "Entry: " + escapeHtml(entry) + (option ? " · " + escapeHtml(contract) + " · premium LTP " + money(option.ltp) : ""),
     "Target 1: " + escapeHtml(t1) + " · Target 2: " + escapeHtml(t2) + " · Target 3: N/A (engine supplies T1/T2 only)",
     "Stop loss: " + escapeHtml(sl) + (plan?.valid_until && liveSide ? " · valid till " + escapeHtml(String(plan.valid_until).slice(11, 16)) + " IST" : ""),
+    (!liveSide && preMarketBias ? "Opening condition: wait for 9:15–9:30 opening range, VWAP and live option-chain confirmation; premium entry/SL/targets are not yet verifiable." : ""),
     "Model score: " + (score === null ? "N/A" : signedText(score, 1) + "/100") + (gate === null ? "" : " · gate ±" + numberText(gate, 0)),
     "Factor score × weight: " + escapeHtml(factorParts.join(" · ") || "Unavailable"),
     escapeHtml(maLine),
@@ -343,11 +458,15 @@ function planReportBlock(plan) {
 }
 async function buildSymbolReport(env, symbol, label) {
   const s = String(symbol || "").toUpperCase();
-  const [quoteResult, planResult, historyResult, newsResult] = await Promise.allSettled([
+  const sessionResult = await Promise.resolve().then(() => getMarketSession(env, "NSE_EQ"));
+  const sessionData = sessionResult.status === "fulfilled" ? sessionResult.value : null;
+  const preMarketMode = sessionData ? !sessionData.active : false;
+  const [quoteResult, planResult, historyResult, newsResult, preMarketResult] = await Promise.allSettled([
     getQuote(env, s),
     getOfficialPlans(env, s),
     getDailyHistory(env, s),
-    getNews(env, s, 40)
+    getNews(env, s, 40),
+    preMarketMode ? getPreMarketData(env, s) : Promise.resolve(null)
   ]);
   const quote = quoteResult.status === "fulfilled" ? quoteResult.value : null;
   const planData = planResult.status === "fulfilled" ? planResult.value : null;
@@ -355,6 +474,11 @@ async function buildSymbolReport(env, symbol, label) {
   const history = historyResult.status === "fulfilled" ? historyResult.value : null;
   const metrics = dailyMetrics(history);
   const news = newsResult.status === "fulfilled" ? newsItems(newsResult.value) : [];
+  const preMarketData = preMarketResult.status === "fulfilled" ? preMarketResult.value : null;
+  const preMarketBias = preMarketData?.forecast?.prediction?.bias || null;
+  const preMarketBlock = preMarketMode
+    ? (preMarketData ? formatPreMarketOutlook(preMarketData, s) : "<b>PRE-MARKET FORECAST</b>\nUnavailable: " + escapeHtml(preMarketResult.reason?.message || "source unavailable") + ". No opening gap or closing level has been guessed.")
+    : null;
   const qAsOf = quote?.as_of || null;
   const now = new Date().toLocaleString("en-IN", { timeZone: IST, dateStyle: "medium", timeStyle: "short" });
   const newsLines = news.length ? news.map((item, i) => {
@@ -364,7 +488,7 @@ async function buildSymbolReport(env, symbol, label) {
     const sentiment = String(item.sentiment || "unclassified").slice(0, 18);
     return (i + 1) + ". " + escapeHtml(title) + " [" + escapeHtml(sentiment) + "]\n   " + escapeHtml(source) + " · " + escapeHtml(published);
   }).join("\n") : (newsResult.status === "rejected" ? "News unavailable: " + escapeHtml(newsResult.reason?.message || "source error") : "No news events returned by the source.");
-  const planBlocks = plans.length ? plans.map(planReportBlock).join("\n\n") : (
+  const planBlocks = plans.length ? plans.map(p => planReportBlock(p, preMarketMode ? preMarketBias : null)).join("\n\n") : (
     planResult.status === "rejected" ? "Official trade plans unavailable: " + escapeHtml(planResult.reason?.message || "source error") : "No official plans returned by Upstox."
   );
   const marketData = {
@@ -373,6 +497,7 @@ async function buildSymbolReport(env, symbol, label) {
     previous_close: quote?.previous_close,
     quote_as_of: qAsOf,
     source_freshness: freshness(qAsOf),
+    pre_market: preMarketData,
     daily_metrics: metrics,
     plans: plans.map(p => ({
       horizon: p.horizon, timeframe: p.timeframe, decision: p.decision, expired: !!p.expired,
@@ -387,8 +512,8 @@ async function buildSymbolReport(env, symbol, label) {
     aiSummary = await geminiSummary(env,
       "Write a concise 3-5 sentence Indian index market brief for " + s + " for a human options buyer. Use only the JSON facts below. " +
       "Distinguish N/A from negative signals. Do not invent values, events, price levels, option premiums, news, or certainty. " +
-      "State whether the official plans say BUY CALL, BUY PUT or NO TRADE. Treat historical hit rate as sample evidence, not a guarantee. " +
-      "Do not turn expired plans into live calls. If source freshness is stale or unknown, say so. Keep under 550 characters.\n" +
+      "For pre-market, distinguish the next-session forecast from a live confirmed trade. Explain gap-up probability, historical gap fill, expected close analogue, and the conditional 9:15-11 trade trigger. Do not invent GIFT Nifty or option premiums. " +
+      "Treat walk-forward validation and historical rates as sample evidence, not guarantees. If source data is missing, say so. Keep under 550 characters.\n" +
       JSON.stringify(marketData).slice(0, 9000));
   } catch (e) {
     aiSummary = "AI summary unavailable: " + e.message;
@@ -416,16 +541,17 @@ async function buildSymbolReport(env, symbol, label) {
   const message =
     "📊 <b>MIDS " + escapeHtml(label) + " · " + escapeHtml(s) + "</b>\n" +
     escapeHtml(now) + " IST · Source: CA Trader / Upstox\n\n" +
+    (preMarketBlock ? preMarketBlock + "\n\n" : "") +
     "<b>1–2. MARKET PRICE</b>\n" + quoteBlock + "\n\n" +
     "<b>3–8. SUPPORT & RESISTANCE</b>\n" + escapeHtml(dailyLine) + "\n\n" +
-    "<b>9–14. TRADE PLANS (OPTIONS BUYING ONLY)</b>\n" + planBlocks + "\n\n" +
+    "<b>9–14. TRADE PLANS / OPENING CONFIRMATION (OPTIONS BUYING ONLY)</b>\n" + planBlocks + "\n\n" +
     "<b>19. NEWS</b>\n" + newsLines + "\n\n" +
     "<b>20. BASIS OF RECOMMENDATION</b>\n" +
     "Official CA Trader plan engine: Upstox candles, higher-timeframe confirmation, trend/VWAP/momentum/structure/SMA crossover scores, and its measured backtest/forward record. " +
     "Factor percentages are the engine's configured weights; confidence and backtest rate are historical sample statistics, not a promise.\n\n" +
     "<b>21. AI SUMMARY</b>\n" + escapeHtml(String(aiSummary).slice(0, 420)) + "\n\n" +
     "<i>All price levels are underlying or option-premium values exactly as labelled. N/A means the source did not provide the value. Historical performance is not a guarantee. Manual execution only; this bot never places orders.</i>";
-  return message.slice(0, 3900);
+  return message;
 }
 async function sendIndexReport(env, label) {
   if (!env.MIDS_KV) throw new Error("Bind a Cloudflare KV namespace named MIDS_KV to enable scheduled Telegram reports.");
@@ -456,7 +582,7 @@ async function handleTelegram(env, update) {
   const c = (cmd || "").toLowerCase().split("@")[0];
   if (c === "/start" || c === "/help") {
     await telegram(env, chatId, "🤖 <b>MIDS — Market Intelligence & Decision System</b>\n\n" +
-      "/quote NIFTY — formatted index quote\n/options NIFTY — option-chain summary\n/setup NIFTY — full formatted trade plan report\n/analysis BANKNIFTY — full 21-field market report\n/news BANKNIFTY — latest market news\n/setups BANKNIFTY — readable recorded setup history\n/backtest BANKNIFTY — concise historical statistics\n/status — service status\n\n" +
+      "/quote NIFTY — formatted index quote\n/options NIFTY — option-chain summary\n/setup NIFTY — formatted trade plan\n/analysis NIFTY — pre-market forecast + full market report + opening trade plan\n/news BANKNIFTY — latest market news\n/setups BANKNIFTY — readable recorded setup history\n/backtest BANKNIFTY — concise historical statistics\n/status — service status\n\n" +
       "Scheduled reports: 7:30 AM and 8:30 AM IST on NSE trading weekdays only; weekends and exchange holidays are suppressed.\nOptions buying analysis only. Manual execution only; this bot never places orders.");
     return;
   }
@@ -582,13 +708,16 @@ export default {
       service:"MIDS", telegram:!!env.TELEGRAM_BOT_TOKEN, gemini:!!env.GEMINI_API_KEY,
       caTraderToken:!!env.CA_MCP_TOKEN, kv:!!env.MIDS_KV, tradingMode:"manual only", supportedQuoteSymbols:SYMBOLS
     });
-    if (request.method === "GET" && ["/api/quote", "/api/options", "/api/setups", "/api/backtest", "/api/news", "/api/analysis"].includes(url.pathname)) {
+    if (request.method === "GET" && ["/api/quote", "/api/options", "/api/setups", "/api/backtest", "/api/news", "/api/analysis", "/api/pre-market"].includes(url.pathname)) {
       const supplied = request.headers.get("x-mids-admin") || url.searchParams.get("key") || "";
       if (!env.MIDS_ADMIN_SECRET || supplied !== env.MIDS_ADMIN_SECRET) return json({ error:"Unauthorized" },401);
       const symbol = url.searchParams.get("symbol") || "NIFTY";
       try {
         if (url.pathname === "/api/quote") return json(await getQuote(env, symbol));
         if (url.pathname === "/api/news") return json(await getNews(env, symbol, Number(url.searchParams.get("limit") || 40)));
+        if (url.pathname === "/api/pre-market") {
+          return json({ symbol, generated_at: new Date().toISOString(), data: await getPreMarketData(env, symbol) });
+        }
         if (url.pathname === "/api/analysis") {
           return json({
             symbol,
