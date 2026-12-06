@@ -43,7 +43,7 @@ def verify_ai_auth(
 
 class UniversalQueryIn(BaseModel):
     query: str = Field(..., description="Natural language question, command, or request for CA Trader")
-    action: str | None = Field(None, description="Optional action category hint: quote, historical, options, setup, trade_plans, analysis_pack, market_session, positions, funds, deployment, diagnostics, news, sql")
+    action: str | None = Field(None, description="Optional action category hint: quote, historical, options, setup, trade_plans, analysis_pack, market_session, pre_market, global_prices, positions, funds, deployment, diagnostics, news, sql")
     symbol: str | None = Field(None, description="Optional stock/index symbol (e.g. RELIANCE, NIFTY)")
     date: str | None = Field(None, description="Optional target trading date in YYYY-MM-DD format")
     params: dict[str, Any] | None = Field(default_factory=dict, description="Optional additional parameters")
@@ -83,7 +83,7 @@ def _build_openapi_spec():
             "/api/mcp/query": {
                 "post": {
                     "summary": "Universal CA Trader Query & Tool Dispatcher",
-                    "description": "Universal gateway for CA Trader. action=setup returns official Upstox-backed scalp/intraday/swing trade plans; action=analysis_pack returns the full indicator, candlestick/chart-pattern and option-chain pack; action=market_session returns the authoritative NSE/BSE/MCX trading-day, holiday and session state. Also supports quotes, history, options, positions, funds, deployment and diagnostics.",
+                    "description": "Universal gateway for CA Trader. action=setup returns official Upstox-backed scalp/intraday/swing trade plans; action=analysis_pack returns the full indicator, candlestick/chart-pattern and option-chain pack; action=market_session returns the authoritative NSE/BSE/MCX trading-day, holiday and session state; action=pre_market returns the walk-forward next-session model, one-year Upstox gap-fill/opening-window statistics and delayed global-market context. Also supports quotes, history, options, positions, funds, deployment and diagnostics.",
                     "operationId": "universalQuery",
                     "requestBody": {
                         "required": True,
@@ -1082,6 +1082,74 @@ async def execute_universal_query(payload: UniversalQueryIn, request: Request | 
                 "timestamp": datetime.now(timezone.utc).isoformat()
             }
 
+    # 3c. Pre-market model, historical gap refill and opening-window evidence
+    if action == "pre_market":
+        try:
+            from app import _compute_next_session, _global_prices_sync, analysis_candles_robust, market_session
+            import backend.services.next_session as NEXT_SESSION
+            forecast, daily, five_min, globals_data = await asyncio.gather(
+                asyncio.to_thread(_compute_next_session, sym),
+                asyncio.to_thread(analysis_candles_robust, sym, "1D", 365),
+                asyncio.to_thread(analysis_candles_robust, sym, "5m", 365),
+                asyncio.to_thread(_global_prices_sync)
+            )
+            gap_stats = NEXT_SESSION.intraday_gap_statistics(daily, five_min)
+            session = market_session("NSE_EQ")
+            prediction = forecast.get("prediction") or {}
+            validation = forecast.get("validation") or {}
+            available = bool(prediction.get("available"))
+            return {
+                "success": True,
+                "action_executed": "pre_market",
+                "summary": (
+                    f"Next-session outlook for {sym}: close direction {prediction.get('bias') or 'unavailable'}, "
+                    f"gap-up probability {prediction.get('p_gap_up', 'N/A')}%, "
+                    f"walk-forward direction accuracy {(validation.get('direction') or {}).get('accuracy_pct', 'N/A')}%."
+                ),
+                "data": {
+                    "forecast": forecast,
+                    "gap_statistics": gap_stats,
+                    "global_prices": globals_data,
+                    "market_session": session,
+                    "sources": {
+                        "index_candles": "Upstox",
+                        "gap_and_morning_statistics": "Upstox daily and native 5-minute candles",
+                        "india_vix_and_hourly_features": "Upstox",
+                        "us_session_return_feature": "Yahoo Finance (delayed)"
+                    }
+                },
+                "timestamp": datetime.now(timezone.utc).isoformat()
+            }
+        except Exception as e:
+            return {
+                "success": False,
+                "action_executed": "pre_market",
+                "summary": f"Pre-market analysis failed for {sym}: {str(e)}",
+                "data": {"error": str(e), "source": "Upstox / CA Trader"},
+                "timestamp": datetime.now(timezone.utc).isoformat()
+            }
+
+    # 3d. Global market context (delayed Yahoo Finance feed)
+    if action == "global_prices":
+        try:
+            from app import _global_prices_sync
+            data = await asyncio.to_thread(_global_prices_sync)
+            return {
+                "success": True,
+                "action_executed": "global_prices",
+                "summary": f"Global market context: {sum(1 for x in data.get('items', []) if x.get('price') is not None)} of {len(data.get('items', []))} quotes available.",
+                "data": data,
+                "timestamp": datetime.now(timezone.utc).isoformat()
+            }
+        except Exception as e:
+            return {
+                "success": False,
+                "action_executed": "global_prices",
+                "summary": f"Global market feed unavailable: {str(e)}",
+                "data": {"error": str(e)},
+                "timestamp": datetime.now(timezone.utc).isoformat()
+            }
+
     # 4. Live Quote
     if action == "quote":
         try:
@@ -1224,7 +1292,7 @@ async def execute_universal_query(payload: UniversalQueryIn, request: Request | 
         "success": True,
         "action_executed": "unknown",
         "summary": f"Received query: '{q_raw}'. CA Trader is online.",
-        "data": {"available_actions": ["quote", "historical", "options", "setup", "trade_plans", "analysis_pack", "market_session", "positions", "funds", "deployment", "diagnostics", "news"]},
+        "data": {"available_actions": ["quote", "historical", "options", "setup", "trade_plans", "analysis_pack", "market_session", "pre_market", "global_prices", "positions", "funds", "deployment", "diagnostics", "news"]},
         "timestamp": datetime.now(timezone.utc).isoformat()
     }
 
