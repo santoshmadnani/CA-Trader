@@ -725,6 +725,178 @@ def _simulate(p: dict[str, Any], s: Series, i: int, cfg: dict[str, Any]) -> dict
         return {**base, "fill": round(fill, 2), "outcome": "T1", "r": round(0.5 * abs(p["target_1"] - fill) / risk + 0.5 * move / risk, 2), "exit_index": end}
     return {**base, "fill": round(fill, 2), "outcome": "TIME", "r": round(move / risk, 2), "exit_index": end}
 
+
+
+def _research_percentile(values: list[float], q: float) -> float | None:
+    if not values:
+        return None
+    xs = sorted(values)
+    pos = max(0.0, min(1.0, q)) * (len(xs) - 1)
+    lo, hi = int(pos), min(len(xs) - 1, int(pos) + 1)
+    return xs[lo] + (xs[hi] - xs[lo]) * (pos - lo)
+
+
+def _research_stats(trades: list[dict[str, Any]]) -> dict[str, Any]:
+    """Summarise closed crossover trades; MFE target rates are excursion-only, not target-before-stop rates."""
+    if not trades:
+        return {
+            "closed_trades": 0, "wins": 0, "win_rate_pct": None, "avg_return_pct": None,
+            "median_return_pct": None, "profit_factor": None, "avg_mfe_pct": None,
+            "median_mfe_pct": None, "p25_mfe_pct": None, "avg_mae_pct": None,
+            "avg_holding_bars": None, "mfe_target_reach": []
+        }
+    returns = [float(t["return_pct"]) for t in trades]
+    mfes = [float(t["mfe_pct"]) for t in trades]
+    maes = [float(t["mae_pct"]) for t in trades]
+    wins = sum(1 for r in returns if r > 0)
+    gross_profit = sum(r for r in returns if r > 0)
+    gross_loss = abs(sum(r for r in returns if r < 0))
+    return {
+        "closed_trades": len(trades), "wins": wins,
+        "win_rate_pct": round(wins / len(trades) * 100, 2),
+        "avg_return_pct": round(sum(returns) / len(returns), 4),
+        "median_return_pct": round(statistics.median(returns), 4),
+        "profit_factor": round(gross_profit / gross_loss, 3) if gross_loss else None,
+        "avg_mfe_pct": round(sum(mfes) / len(mfes), 4),
+        "median_mfe_pct": round(statistics.median(mfes), 4),
+        "p25_mfe_pct": round(_research_percentile(mfes, 0.25) or 0.0, 4),
+        "avg_mae_pct": round(sum(maes) / len(maes), 4),
+        "avg_holding_bars": round(sum(int(t["holding_bars"]) for t in trades) / len(trades), 2),
+        "mfe_target_reach": [
+            {"target_pct": target, "reached": sum(1 for m in mfes if m >= target),
+             "reach_rate_pct": round(sum(1 for m in mfes if m >= target) / len(mfes) * 100, 2)}
+            for target in (0.10, 0.15, 0.20, 0.25, 0.30, 0.50)
+        ],
+    }
+
+
+def ma_crossover_research(series: Series, daily: Series | None = None) -> dict[str, Any]:
+    """1-year-capable, no-lookahead SMA7/20/50 research using OHLC candles.
+
+    Signals are confirmed on a completed bar, entered at the next bar open, and
+    exited at the next bar open after the next opposite crossover of the same
+    reference MA. Open trades are marked separately and never included in win rate.
+    The optional previous-completed-session daily SMA7/SMA20 filter is evaluated
+    at each signal time. Returns are underlying percentage returns before costs.
+    """
+    n = len(series)
+    sessions = sorted({t.date() for t in series.t})
+    base = {
+        "timeframe": series.tf, "from": series.t[0].isoformat() if n else None,
+        "to": series.t[-1].isoformat() if n else None, "candles": n,
+        "sessions": len(sessions), "entry_exit_rule": "signal on completed crossover bar; entry next bar open; exit next bar open after opposite crossover",
+        "return_basis": "underlying percentage return, before brokerage, taxes and slippage",
+    }
+    if n < 60:
+        return {**base, "available": False, "reason": f"Need at least 60 candles; received {n}"}
+
+    split_idx = min(len(sessions) - 1, max(1, int(len(sessions) * 0.70))) if len(sessions) >= 3 else None
+    split_date = sessions[split_idx] if split_idx is not None else None
+    output: dict[str, Any] = {**base, "available": True, "train_holdout_split": {
+        "method": "chronological 70%/30% by session date", "holdout_from": split_date.isoformat() if split_date else None
+    }}
+
+    for ref, slow in (("SMA20", series.sma20), ("SMA50", series.sma50)):
+        events: list[dict[str, Any]] = []
+        for i in range(1, n - 1):  # next bar is required for a non-lookahead entry
+            direction = _cross_status(series.sma7, slow, i)
+            if direction == "NONE":
+                continue
+            daily_bias = None
+            if daily is not None:
+                di = daily.last_closed_index(series.close_t[i])
+                if di >= 0 and di < len(daily.sma20) and daily.sma7[di] is not None and daily.sma20[di] is not None:
+                    daily_bias = 1 if daily.sma7[di] > daily.sma20[di] else -1 if daily.sma7[di] < daily.sma20[di] else 0
+            events.append({
+                "cross_i": i, "entry_i": i + 1, "direction": 1 if direction == "BULLISH" else -1,
+                "signal_time": series.t[i].isoformat(), "entry_time": series.t[i + 1].isoformat(),
+                "entry_price": series.o[i + 1], "daily_bias": daily_bias
+            })
+
+        raw_closed: list[dict[str, Any]] = []
+        filtered_closed: list[dict[str, Any]] = []
+        open_raw: list[dict[str, Any]] = []
+        open_filtered: list[dict[str, Any]] = []
+        boundary_excluded = 0
+        for k, event in enumerate(events):
+            # The next event for this SMA pair is the reverse crossover.
+            nxt = next((e for e in events[k + 1:] if e["direction"] != event["direction"]), None)
+            entry_i = event["entry_i"]
+            direction = event["direction"]
+            filter_pass = (daily is not None and event["daily_bias"] == direction)
+            if nxt is None:
+                end_i = n - 1
+                if entry_i > end_i:
+                    continue
+                entry = float(event["entry_price"])
+                hi = max(series.h[entry_i:end_i + 1])
+                lo = min(series.l[entry_i:end_i + 1])
+                last = float(series.c[end_i])
+                mfe = max(0.0, (hi - entry) / entry * 100) if direction > 0 else max(0.0, (entry - lo) / entry * 100)
+                mae = min(0.0, (lo - entry) / entry * 100) if direction > 0 else min(0.0, (entry - hi) / entry * 100)
+                mark = (last - entry) / entry * 100 * direction
+                row = {"direction": "LONG" if direction > 0 else "SHORT", "signal_time": event["signal_time"],
+                       "entry_time": event["entry_time"], "entry_price": round(entry, 2),
+                       "last_close": round(last, 2), "unrealized_return_pct": round(mark, 4),
+                       "mfe_so_far_pct": round(mfe, 4), "mae_so_far_pct": round(mae, 4)}
+                open_raw.append(row)
+                if filter_pass:
+                    open_filtered.append(row)
+                continue
+
+            exit_i = nxt["entry_i"]  # exit at the next bar open after opposite cross
+            if exit_i >= n:
+                continue
+            end_i = nxt["cross_i"]  # include the opposite-signal candle, not the exit candle's later range
+            entry = float(event["entry_price"])
+            exit_price = float(series.o[exit_i])
+            hi = max(series.h[entry_i:end_i + 1])
+            lo = min(series.l[entry_i:end_i + 1])
+            ret = (exit_price - entry) / entry * 100 * direction
+            mfe = max(0.0, (hi - entry) / entry * 100) if direction > 0 else max(0.0, (entry - lo) / entry * 100)
+            mae = min(0.0, (lo - entry) / entry * 100) if direction > 0 else min(0.0, (entry - hi) / entry * 100)
+            row = {
+                "direction": "LONG" if direction > 0 else "SHORT", "signal_time": event["signal_time"],
+                "entry_time": event["entry_time"], "entry_price": round(entry, 2),
+                "exit_signal_time": nxt["signal_time"], "exit_time": series.t[exit_i].isoformat(),
+                "exit_price": round(exit_price, 2), "return_pct": round(ret, 6),
+                "mfe_pct": round(mfe, 6), "mae_pct": round(mae, 6),
+                "holding_bars": max(1, end_i - entry_i + 1)
+            }
+            raw_closed.append(row)
+            if filter_pass:
+                filtered_closed.append(row)
+
+        def split_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
+            train = [t for t in rows if split_date and datetime.fromisoformat(t["exit_time"]).date() < split_date]
+            holdout = [t for t in rows if split_date and datetime.fromisoformat(t["signal_time"]).date() >= split_date]
+            return {
+                "train": {**_research_stats(train), "period": "closed before holdout boundary"},
+                "holdout": {**_research_stats(holdout), "period": "signals on/after holdout boundary"},
+                "boundary_or_unassigned_trades": max(0, len(rows) - len(train) - len(holdout))
+            }
+
+        filter_available = daily is not None and len(daily) >= 20
+        output[ref] = {
+            "raw": {
+                **_research_stats(raw_closed), "open_positions": len(open_raw),
+                "open_position_details": open_raw[:5], **split_stats(raw_closed)
+            },
+            "previous_completed_daily_sma7_sma20_filter": {
+                "available": filter_available,
+                "rule": "take only crossover signals whose previous completed daily SMA7/SMA20 bias agrees with the signal direction",
+                **_research_stats(filtered_closed) if filter_available else _research_stats([]),
+                "open_positions": len(open_filtered) if filter_available else 0,
+                "open_position_details": open_filtered[:5] if filter_available else [],
+                **split_stats(filtered_closed) if filter_available else {}
+            },
+            "signals_observed": len(events),
+            "signals_excluded_by_daily_filter": max(0, len(events) - len([e for e in events if daily is not None and e["daily_bias"] == e["direction"]])) if filter_available else None
+        }
+    return output
+
+
+
 def evaluate_live(plan: dict[str, Any], one_min: Series, now: datetime) -> dict[str, Any]:
     """Outcome of a recorded plan from 1-minute candles after it was issued (same rules as the backtest, by clock time).
 
