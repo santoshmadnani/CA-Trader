@@ -497,7 +497,8 @@ async function buildSymbolReport(env, symbol, label) {
   const metrics = dailyMetrics(history);
   const news = newsResult.status === "fulfilled" ? newsItems(newsResult.value) : [];
   const preMarketData = preMarketResult.status === "fulfilled" ? preMarketResult.value : null;
-  const preMarketBias = preMarketData?.forecast?.prediction?.bias || null;
+  const rawPreMarketBias = preMarketData?.forecast?.prediction?.bias || null;
+  const preMarketBias = preMarketMode ? (rawPreMarketBias || "UNAVAILABLE") : null;
   const preMarketBlock = preMarketMode
     ? (preMarketData ? formatPreMarketOutlook(preMarketData, s) : "<b>PRE-MARKET FORECAST</b>\nUnavailable: " + escapeHtml(preMarketResult.reason?.message || "source unavailable") + ". No opening gap or closing level has been guessed.")
     : null;
