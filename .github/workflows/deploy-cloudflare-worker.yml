@@ -1,0 +1,53 @@
+name: Deploy MIDS Cloudflare Worker
+
+on:
+  push:
+    branches:
+      - mids-integration
+    paths:
+      - "mids/**"
+      - ".github/workflows/deploy-cloudflare-worker.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: mids-cloudflare-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Validate and deploy mids-api
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate Worker files
+        run: |
+          test -s mids/worker.js
+          test -s mids/wrangler.toml
+          node --check mids/worker.js
+
+      - name: Deploy to Cloudflare
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: mids
+          command: deploy
+
+      - name: Verify production Worker health
+        env:
+          HEALTH_URL: https://mids-api.santoshmadnani553.workers.dev/health
+        run: |
+          for attempt in $(seq 1 12); do
+            code=$(curl --silent --output /tmp/mids-health.json --write-out "%{http_code}" "$HEALTH_URL" || true)
+            if [ "$code" = "200" ]; then
+              cat /tmp/mids-health.json
+              exit 0
+            fi
+            echo "Health check attempt $attempt returned HTTP $code"
+            sleep 5
+          done
+          echo "Worker health check failed"
+          cat /tmp/mids-health.json || true
+          exit 1
