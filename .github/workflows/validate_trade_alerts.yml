@@ -36,7 +36,7 @@ jobs:
         run: |
           python -m py_compile app.py backend/services/alerts.py backend/services/events.py backend/services/telegram_service.py backend/routers/ai_connector.py
 
-      - name: Run trade-alert unit tests
+      - name: Run trade-alert unit tests (includes no-fabricated-price regression)
         run: python -m unittest discover -s tests -p "test_trade_alerts.py" -v
 
       - name: Run project integrity validator
