@@ -102,7 +102,7 @@ function freshness(asOf) {
   const age = Math.max(0, Math.round((Date.now() - t) / 1000));
   return { age_seconds: age, freshness: age <= 90 ? "RECENT_SOURCE_TIMESTAMP" : age <= 900 ? "AGING" : "STALE_OR_CLOSED_SESSION", note: "Timestamp age only; exchange session status must also be checked" };
 }
-function money(v) { return v === null ? "N/A" : "₹" + Number(v).toLocaleString("en-IN", { maximumFractionDigits: 2 }); }
+function money(v) { const n = num(v); return n === null ? "N/A" : "₹" + n.toLocaleString("en-IN", { maximumFractionDigits: 2 }); }
 function quoteText(q) {
   return "📊 <b>" + q.symbol + " — " + money(q.ltp) + "</b>\n" +
     "Open: " + money(q.open) + " | High: " + money(q.high) + " | Low: " + money(q.low) + "\n" +
@@ -131,7 +131,7 @@ async function geminiSummary(env, prompt) {
   const model = (!configuredModel || configuredModel === "gemini-2.5-flash") ? "gemini-3.5-flash-lite" : configuredModel;
   const url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + encodeURIComponent(env.GEMINI_API_KEY);
   const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.2, maxOutputTokens: 700 } }),
+    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.2, maxOutputTokens: 320 } }),
     signal: AbortSignal.timeout(20000) });
   const d = await r.json();
   if (!r.ok) throw new Error("Gemini HTTP " + r.status + ": " + JSON.stringify(d).slice(0, 250));
@@ -252,7 +252,7 @@ function newsItems(payload) {
     : Array.isArray(x?.items) ? x.items
     : Array.isArray(x?.articles) ? x.articles
     : Array.isArray(x?.news) ? x.news : [];
-  return rows.slice().sort((a, b) => String(b.published_at || b.timestamp || "").localeCompare(String(a.published_at || a.timestamp || ""))).slice(0, 3);
+  return rows.slice().sort((a, b) => String(b.published_at || b.timestamp || "").localeCompare(String(a.published_at || a.timestamp || ""))).slice(0, 2);
 }
 function planFactorText(plan) {
   const factors = plan?.factors || {};
@@ -333,7 +333,7 @@ function planReportBlock(plan) {
     escapeHtml(maLine),
     escapeHtml(confidenceLine),
     "Edge grade: " + escapeHtml(edge),
-    "Basis: " + escapeHtml(planBasis(plan).slice(0, 460)),
+    "Basis: " + escapeHtml(planBasis(plan).slice(0, 210)),
     option?.basis ? "<i>Option premium levels are delta/gamma estimates; theta and implied-volatility changes are not included.</i>" : ""
   ].filter(Boolean).join("\n");
 }
@@ -354,7 +354,7 @@ async function buildSymbolReport(env, symbol, label) {
   const qAsOf = quote?.as_of || null;
   const now = new Date().toLocaleString("en-IN", { timeZone: IST, dateStyle: "medium", timeStyle: "short" });
   const newsLines = news.length ? news.map((item, i) => {
-    const title = String(item.headline || item.event || item.title || "Untitled").slice(0, 145);
+    const title = String(item.headline || item.event || item.title || "Untitled").slice(0, 110);
     const source = String(item.source || "Source N/A").slice(0, 45);
     const published = String(item.published_at || item.timestamp || "time N/A").slice(0, 35);
     const sentiment = String(item.sentiment || "unclassified").slice(0, 18);
@@ -419,7 +419,7 @@ async function buildSymbolReport(env, symbol, label) {
     "<b>20. BASIS OF RECOMMENDATION</b>\n" +
     "Official CA Trader plan engine: Upstox candles, higher-timeframe confirmation, trend/VWAP/momentum/structure/SMA crossover scores, and its measured backtest/forward record. " +
     "Factor percentages are the engine's configured weights; confidence and backtest rate are historical sample statistics, not a promise.\n\n" +
-    "<b>21. AI SUMMARY</b>\n" + escapeHtml(String(aiSummary).slice(0, 650)) + "\n\n" +
+    "<b>21. AI SUMMARY</b>\n" + escapeHtml(String(aiSummary).slice(0, 420)) + "\n\n" +
     "<i>All price levels are underlying or option-premium values exactly as labelled. N/A means the source did not provide the value. Historical performance is not a guarantee. Manual execution only; this bot never places orders.</i>";
   return message.slice(0, 3900);
 }
@@ -586,13 +586,11 @@ export default {
         if (url.pathname === "/api/quote") return json(await getQuote(env, symbol));
         if (url.pathname === "/api/news") return json(await getNews(env, symbol, Number(url.searchParams.get("limit") || 40)));
         if (url.pathname === "/api/analysis") {
-          const results = await Promise.allSettled([
-            caRequest(env, "/api/recommendations/" + encodeURIComponent(symbol)),
-            getOptionChain(env, symbol),
-            getNews(env, symbol, 20),
-            getQuote(env, symbol)
-          ]);
-          return json({ symbol, generated_at: new Date().toISOString(), components: Object.fromEntries(["setup","option_chain","news","quote"].map((k,i)=>[k,results[i].status==="fulfilled"?results[i].value:{error:results[i].reason.message}])), completeness: "partial_source_aggregation", note: "Full indicator and pattern pack is not yet exposed through this Worker API." });
+          return json({
+            symbol,
+            generated_at: new Date().toISOString(),
+            report: await buildSymbolReport(env, symbol, "AUTHENTICATED API PREVIEW")
+          });
         }
         if (!SYMBOLS.includes(String(symbol).toUpperCase())) return json({error:"Supported index symbols: " + SYMBOLS.join(", ")},400);
         if (url.pathname === "/api/options") return json(await getOptionChain(env, symbol));
