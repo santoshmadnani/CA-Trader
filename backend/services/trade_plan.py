@@ -479,7 +479,7 @@ def option_levels(plan: dict[str, Any], contract: dict[str, Any] | None, spot: f
 
     lo, hi = sorted((prem(plan["entry_low"]), prem(plan["entry_high"])))
     return {"symbol": contract.get("symbol") or contract.get("trading_symbol"), "instrument_key": contract.get("instrument_key"),
-            "strike": contract.get("strike"), "option_type": contract.get("option_type"), "ltp": ltp, "delta": delta,
+            "strike": contract.get("strike"), "option_type": contract.get("option_type"), "expiry": contract.get("expiry"), "ltp": ltp, "delta": delta,
             "entry_low": lo, "entry_high": hi, "stop_loss": prem(plan["stop_loss"]), "target_1": prem(plan["target_1"]),
             "target_2": prem(plan["target_2"]),
             "basis": f"premium ≈ LTP {ltp:,.2f} + delta {delta:+.2f} × move + ½ gamma × move² (theta and IV changes not included)"}
