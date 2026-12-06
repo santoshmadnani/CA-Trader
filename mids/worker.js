@@ -543,7 +543,7 @@ function formatPreMarketOutlook(data, symbol) {
   );
   const session = data?.market_session || {};
   const lines = [
-    "<b>🌅 PRE-MARKET FORECAST · NEXT SESSION " + escapeHtml(String(forecast.for_date || "N/A")) + "</b>",
+    "<b>🌅 Pre-market forecast · Next session " + escapeHtml(String(forecast.for_date || "N/A")) + "</b>",
     "Forecast as of: " + escapeHtml(String(forecast.timestamp || "N/A")) + " · completed daily data through " + escapeHtml(String(sourceDate)),
     "Day direction: <b>" + escapeHtml(bias) + "</b> · model probability of higher close: " + pctText(pUp),
     "Overall day recommendation: <b>" + escapeHtml(overallRecommendation) + "</b>",
@@ -566,15 +566,21 @@ function formatPreMarketOutlook(data, symbol) {
     "9:15–11:00 history: " + (morning.sessions ?? "N/A") + " sessions · positive " + pctText(morning.positive_pct) +
       " · negative " + pctText(morning.negative_pct) + " · median move " + signedText(morning.median_return_points, 1) +
       " points (" + pctText(morning.median_return_pct, 2) + ")",
-    "<b>BEST FIRST-TRADE PLAN (9:15–11:00)</b>",
+    "<b>First-trade plan (9:15–11:00)</b>",
     escapeHtml(openTrade),
     "Option strike, premium entry, SL and targets: set only after the opening range and live option chain are available. Pre-market quote is not a verified execution price.",
-    "<b>Global market context</b> · Yahoo Finance delayed:  + escapeHtml(globalRows.join(" · ") || "No global quotes available"),
+    "<b>Global market context</b> · Yahoo Finance delayed: " + escapeHtml(globalRows.join(" · ") || "No global quotes available"),
     "GIFT Nifty: not supplied by the connected CA Trader global-price feed; not inferred.",
     "Data: Upstox daily + 5m gap/morning history; Upstox daily/hourly + India VIX in the next-session model; S&P 500 return and global context use delayed Yahoo Finance.",
     "Session state: " + escapeHtml(session.reason || session.session || "closed") + ". Trading forecast is for the next verified session."
   ];
-  return lines.join("\n\n");
+  return [
+    lines.slice(0, 4).join("\n"),
+    lines.slice(4, 9).join("\n"),
+    lines.slice(9, 14).join("\n"),
+    lines.slice(14, 17).join("\n"),
+    lines.slice(17).join("\n")
+  ].filter(Boolean).join("\n\n");
 }
 
 function planFactorText(plan) {
@@ -659,7 +665,7 @@ function planReportBlock(plan, preMarketBias = null) {
     "Recommendation: <b>" + escapeHtml(recommendation) + "</b>" + (expired ? " · expired" : ""),
     "Entry: " + escapeHtml(entry) + (option ? " · " + escapeHtml(contract) + " · premium LTP " + money(option.ltp) : ""),
     "Target 1: " + escapeHtml(t1) + " · Target 2: " + escapeHtml(t2) + " · Target 3: N/A (engine supplies T1/T2 only)",
-    "Stop loss: " + escapeHtml(sl) + (plan?.valid_until && liveSide ? " · valid till " + escapeHtml(String(plan.valid_until).slice(11, 16)) + " IST" : ""),
+    "Stop loss: " + escapeHtml(sl) + (plan?.valid_until && liveSide ? " · valid till " + escapeHtml(dateTimeIST(plan.valid_until)) : ""),
     (!liveSide && preMarketBias ? "Opening condition: wait for 9:15–9:30 opening range, VWAP and live option-chain confirmation; premium entry/SL/targets are not yet verifiable." : ""),
     "Model score: " + (score === null ? "N/A" : signedText(score, 1) + "/100") + (gate === null ? "" : " · gate ±" + numberText(gate, 0)),
     "Factor score × weight: " + escapeHtml(factorParts.join(" · ") || "Unavailable"),
