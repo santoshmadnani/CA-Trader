@@ -1,0 +1,12 @@
+name = "mids-api"
+main = "worker.js"
+compatibility_date = "2026-12-03"
+
+[triggers]
+crons = ["0 2 * * 1-5", "0 3 * * 1-5"]
+
+# Create a KV namespace in Cloudflare and bind it as MIDS_KV.
+# Add the namespace ID here before using Wrangler deployments:
+# [[kv_namespaces]]
+# binding = "MIDS_KV"
+# id = "YOUR_KV_NAMESPACE_ID"
