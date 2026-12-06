@@ -85,3 +85,23 @@ test("summary image renderer validates and returns PNG bytes", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+
+test("daily canary quality check requires all report sections, valid chunks and a PNG", () => {
+  const headings = [
+    "1. Market price",
+    "2. Market structure and daily levels",
+    "3. Technical indicators and chart patterns",
+    "4. Derivatives and option-chain context",
+    "5. Official trade plans and opening confirmation",
+    "6. Global market context",
+    "7. News and catalysts",
+    "8. Independent Gemini analyst desk",
+    "9. Chief strategist summary",
+    "10. Data quality and limitations"
+  ];
+  const report = { message: headings.join("\n\n"), imageBytes: new Uint8Array(8) };
+  assert.equal(mids.assessReportQuality(report).ok, true);
+  assert.equal(mids.assessReportQuality({ ...report, message: headings.slice(1).join("\n\n") }).ok, false);
+  assert.equal(mids.assessReportQuality({ ...report, imageBytes: null }).ok, false);
+});
