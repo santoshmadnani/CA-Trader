@@ -7,7 +7,7 @@ import py_compile
 from datetime import datetime, timezone, timedelta
 from typing import Any
 from fastapi import APIRouter, Header, HTTPException, Query, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/api/mcp", tags=["AI & MCP Connector"])
@@ -80,6 +80,24 @@ def _build_openapi_spec():
             {"url": "https://catrader.site", "description": "Production Oracle Cloud 24/7 Server"}
         ],
         "paths": {
+            "/api/mcp/signals/{instrument}/summary.png": {
+                "get": {
+                    "summary": "Get PNG Summary of Official Trade Plans",
+                    "description": "Returns a PNG image generated from the same verified Upstox scalp, intraday and swing plan payload. Send the same X-API-Key or Bearer token used for /api/mcp/query.",
+                    "operationId": "getTradePlanSummaryImage",
+                    "parameters": [
+                        {"name": "instrument", "in": "path", "required": true, "schema": {"type": "string"}},
+                        {"name": "horizon", "in": "query", "required": false, "schema": {"type": "string", "default": "all", "enum": ["all", "scalp", "intraday", "swing"]}}
+                    ],
+                    "responses": {
+                        "200": {
+                            "description": "PNG trade-plan summary",
+                            "content": {"image/png": {"schema": {"type": "string", "format": "binary"}}}
+                        },
+                        "503": {"description": "Upstox data or image renderer unavailable"}
+                    }
+                }
+            },
             "/api/mcp/query": {
                 "post": {
                     "summary": "Universal CA Trader Query & Tool Dispatcher",
@@ -1229,6 +1247,7 @@ async def execute_universal_query(payload: UniversalQueryIn, request: Request | 
                 "success": True,
                 "action_executed": "trade_plans",
                 "summary": summary,
+                "summary_image_url": str(request.base_url).rstrip("/") + f"/api/mcp/signals/{sym}/summary.png",
                 "data": reco,
                 "backtest_status": {
                     h: "available" if _SIGNAL_BT.get(f"{reco.get('root') or sym}:{h}") else "calculating_or_not_yet_available"
@@ -1295,6 +1314,34 @@ async def execute_universal_query(payload: UniversalQueryIn, request: Request | 
         "data": {"available_actions": ["quote", "historical", "options", "setup", "trade_plans", "analysis_pack", "market_session", "pre_market", "global_prices", "positions", "funds", "deployment", "diagnostics", "news"]},
         "timestamp": datetime.now(timezone.utc).isoformat()
     }
+
+
+@router.get("/signals/{instrument}/summary.png")
+async def mcp_signal_summary_image(
+    instrument: str,
+    request: Request,
+    horizon: str = Query("all", description="all, scalp, intraday or swing")
+):
+    """Render the current official Upstox scalp/intraday/swing plan summary as a PNG."""
+    verify_ai_auth(
+        x_api_key=request.headers.get("x-api-key"),
+        authorization=request.headers.get("authorization")
+    )
+    try:
+        from app import _compute_signals
+        from backend.services.events import render_trade_summary_image
+        report = await asyncio.to_thread(_compute_signals, instrument)
+        if horizon.lower() != "all":
+            selected = [p for p in (report.get("plans") or []) if str(p.get("horizon", "")).lower() == horizon.lower()]
+            report = {**report, "plans": selected}
+        png = render_trade_summary_image(report)
+        if not png:
+            raise HTTPException(status_code=503, detail="PNG renderer is unavailable; verify Pillow is installed.")
+        return Response(content=png, media_type="image/png", headers={"Cache-Control": "no-store"})
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Could not render current Upstox trade plans: {str(exc)}")
 
 @router.post("/query")
 async def mcp_universal_query(payload: UniversalQueryIn, request: Request):
