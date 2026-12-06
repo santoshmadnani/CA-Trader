@@ -193,7 +193,7 @@ def render_trade_summary_image(report: dict[str, Any]) -> bytes | None:
         option = plan.get("option") or {}
         oy = y + 292
         if option.get("symbol") and option.get("ltp") is not None:
-            opt_line = (f"OPTION  {option.get('symbol')}   ·   Upstox LTP {fmt_num(option.get('ltp'))}   ·   "
+            opt_line = (f"OPTION  {option.get('symbol')}   ·   Expiry {option.get('expiry') or '—'}   ·   Upstox LTP {fmt_num(option.get('ltp'))}   ·   "
                         f"Entry {fmt_num(option.get('entry_low'))}–{fmt_num(option.get('entry_high'))}   ·   "
                         f"SL {fmt_num(option.get('stop_loss'))}   ·   T1 {fmt_num(option.get('target_1'))}   ·   T2 {fmt_num(option.get('target_2'))}")
             wrap_draw(opt_line, 108, oy, body, white, max_chars=86, max_lines=2)
@@ -258,7 +258,7 @@ def _fmt_call_new(d: dict[str, Any]) -> tuple[str, str]:
     option = d.get("option") or {}
     if option.get("symbol") and option.get("ltp") is not None:
         lines.extend([
-            f"📌 <b>Option:</b> {esc(option.get('symbol'))}",
+            f"📌 <b>Option:</b> {esc(option.get('symbol'))}  ·  <b>Expiry:</b> {esc(option.get('expiry') or '—')}",
             f"<b>Upstox option LTP:</b> {px(option.get('ltp'))}  ·  <b>Indicative premium entry:</b> {px(option.get('entry_low'))} – {px(option.get('entry_high'))}",
             f"<b>Premium SL:</b> {px(option.get('stop_loss'))}  ·  <b>Premium T1/T2:</b> {px(option.get('target_1'))} / {px(option.get('target_2'))}",
             "<i>Premium levels are delta/gamma projections from the quoted option LTP; verify the live premium before entry. Theta and IV changes are not included.</i>",
