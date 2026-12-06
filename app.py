@@ -11384,11 +11384,9 @@ async def _send_alert(cfg: dict[str, Any], message: dict[str, Any], telegram_tex
 
 
 async def _dispatch_signal_alerts(symbol: str, new_plans: list[tuple[str, dict[str, Any]]]) -> None:
-    """Alert only the new plans that pass every high-conviction filter (see backend/services/alerts.py)."""
+    """Queue notifications only after the strict high-conviction and options-buying gates pass."""
     if not new_plans:
         return
-    for pid, p in new_plans:
-        _emit_new_call(symbol, pid, p)
     cfg = ALERTS.get_config(db_exec)
     if not cfg.get("enabled"):
         return
@@ -11402,8 +11400,12 @@ async def _dispatch_signal_alerts(symbol: str, new_plans: list[tuple[str, dict[s
         if not ok:
             log.info("signal alert skipped %s %s: %s", symbol, p.get("horizon"), "; ".join(reasons))
             continue
+
+        # This is the only place a new-call event is emitted. Unqualified BUY/SELL candidates
+        # remain in plan history but never appear as actionable Telegram recommendations.
+        _emit_new_call(symbol, pid, p, telegram=bool(cfg.get("telegram")))
         msg = ALERTS.build_alert(symbol, p, reasons)
-        res = await _send_alert({**cfg, "telegram": False}, msg, ALERTS.telegram_html(msg))   # Telegram is sent by the event stream
+        res = await _send_alert({**cfg, "telegram": False}, msg, ALERTS.telegram_html(msg))  # Telegram photo/text is sent by the event dispatcher
         db_exec("UPDATE signal_plans SET alerted=1 WHERE id=?", [pid])
         log.info("signal alert sent %s %s: %s", symbol, p.get("horizon"), res)
 
