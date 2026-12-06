@@ -807,7 +807,9 @@ async function buildSymbolReport(env, symbol, label) {
   const [aiSummaryResult, agentDeskResult] = await Promise.all([
     measured(env, "gemini_market_summary", () => geminiSummary(env,
       "You are MIDS chief market strategist for an Indian index options buyer. Write 5-7 concise sentences using only the JSON facts. " +
-      "Cover market regime, direction, trend/momentum, support-resistance, derivatives, relevant macro/news and the highest-quality conditional plan. " +
+      "Cover trend across timeframes, price action, moving averages/crossovers, momentum, volatility regime, support/resistance, chart/candlestick patterns, " +
+      "option-chain/IV/OI where available, macro/news and the official plan/backtest. Then state bullish, base and bearish scenarios with only sourced trigger/invalidation levels, " +
+      "what would change the bias, and explicit no-trade conditions. " +
       "Separate facts from interpretation. Identify conflicts and missing data. Never invent GIFT Nifty, FII/DII flow, breadth, option levels or future prices. " +
       "Do not give an executable instruction unless the official plan includes a verified option contract and premium fields.\n" +
       JSON.stringify(marketData).slice(0, 13000), 500), { symbol: s }),
@@ -1132,19 +1134,23 @@ async function runDailyLearningReview(env) {
   }
   const symbols = SYMBOLS;
   const datasets = await Promise.all(symbols.map(async symbol => {
-    const [history, backtest] = await Promise.all([
+    const [history, backtest, technical] = await Promise.all([
       measured(env, "learning_history", () => getRecommendationHistory(env, symbol, 20), { symbol }),
-      measured(env, "learning_backtest", () => getBacktest(env, symbol, 100), { symbol })
+      measured(env, "learning_backtest", () => getBacktest(env, symbol, 100), { symbol }),
+      measured(env, "learning_technical_patterns", () => getTechnicalPack(env, symbol, "1D"), { symbol })
     ]);
     return {
       symbol,
       recommendation_history: history.status === "fulfilled" ? history.value : { unavailable: history.reason?.message },
-      latest_backtest: backtest.status === "fulfilled" ? backtest.value : { unavailable: backtest.reason?.message }
+      latest_backtest: backtest.status === "fulfilled" ? backtest.value : { unavailable: backtest.reason?.message },
+      daily_indicator_and_pattern_pack: technical.status === "fulfilled" ? technical.value : { unavailable: technical.reason?.message }
     };
   }));
   const prompt = "Act as a daily multi-agent market research committee for Indian index options. Review ONLY the supplied MIDS/CA Trader data. " +
     "Separate agents: (1) trend/price-action researcher, (2) momentum/volatility researcher, (3) derivatives researcher, (4) macro/news researcher, " +
     "(5) risk and model-validation challenger. For each, state evidence, uncertainty and one testable hypothesis. " +
+    "Study recurring candlestick/chart patterns alongside indicator regimes and historical recommendation outcomes; distinguish descriptive co-occurrence from predictive edge. " +
+    "For each pattern hypothesis, specify a falsifiable rule, lookback, timeframe, entry, exit, stop, costs, minimum sample and walk-forward split. " +
     "Then list up to three backtests to run next, with entry rule, exit rule, timeframe and required sample. " +
     "Do not invent numbers, do not claim an indicator exists if absent, and do not instruct a live trade. " +
     "This is a research journal only: never change production parameters or alert thresholds. " +
