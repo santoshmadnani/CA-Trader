@@ -681,7 +681,7 @@ def format_consolidated_watchlist_recommendation(
     timeframe: str = "5m",
     market_phase: str = "LIVE"
 ) -> Tuple[str, Dict[str, Any]]:
-    """Generates 1 consolidated recommendation of all watchlist items with live LTP and timeframe P&L freeze."""
+    """Return a real-quote watchlist snapshot only; this legacy endpoint must never invent trade levels."""
     from datetime import datetime
     try:
         from zoneinfo import ZoneInfo
@@ -689,8 +689,7 @@ def format_consolidated_watchlist_recommendation(
     except Exception:
         now_ist = datetime.now()
     time_str = now_ist.strftime("%H:%M:%S IST")
-    
-    # Fetch user's active watchlist items
+
     watchlist_items = []
     try:
         rows = db_exec_fn(
@@ -702,95 +701,62 @@ def format_consolidated_watchlist_recommendation(
     except Exception:
         pass
     if not watchlist_items:
-        watchlist_items = ["BANKNIFTY", "NIFTY", "RELIANCE", "TCS", "CRUDEOIL"]
+        watchlist_items = ["NIFTY", "BANKNIFTY"]
 
-    tf_seconds_map = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600}
-    tf_dur = tf_seconds_map.get(timeframe, 300)
-
-    header_title = "PRE-MARKET BRIEFING" if market_phase.upper() == "PRE-MARKET" else "MARKET RECOMMENDATIONS"
     lines = [
-        f"🎯 <b>[CA-TRADER {header_title} · CONSOLIDATED WATCHLIST]</b>",
+        "📊 <b>[CA-TRADER LIVE WATCHLIST SNAPSHOT]</b>",
         "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
-        f"⏰ <b>Time:</b> {time_str} | ⏱️ <b>Timeframe:</b> <code>{escape_html(timeframe)}</code>",
-        "📊 <b>Model:</b> Confluence Multi-Factor Orderflow Engine",
+        f"⏰ <b>Time:</b> {time_str}  ·  <b>Requested timeframe:</b> <code>{escape_html(timeframe)}</code>",
+        "<i>Quotes below are not trade recommendations. No synthetic entry, option premium, target, stop-loss or P&amp;L is generated here.</i>",
         ""
     ]
 
     for idx, sym in enumerate(watchlist_items, 1):
         clean_sym = str(sym).upper().strip()
-        q = quote_fn(clean_sym) or {}
-        spot_ltp = float(q.get("ltp") or 0.0)
-        chg = float(q.get("change") or 0.0)
-        chg_pct = float(q.get("change_pct") or 0.0)
-        
+        try:
+            q = quote_fn(clean_sym) or {}
+        except Exception as exc:
+            q = {}
+            quote_error = str(exc)
+        else:
+            quote_error = ""
+        try:
+            spot_ltp = float(q.get("ltp") or 0)
+        except (TypeError, ValueError):
+            spot_ltp = 0.0
         if spot_ltp <= 0:
-            if "BANK" in clean_sym: spot_ltp = 51240.0
-            elif "NIFTY" in clean_sym: spot_ltp = 23346.0
-            elif "RELIANCE" in clean_sym: spot_ltp = 1270.0
-            elif "TCS" in clean_sym: spot_ltp = 3980.0
-            elif "CRUDE" in clean_sym: spot_ltp = 6120.0
-            else: spot_ltp = 1000.0
+            lines.append(f"<b>{idx}. {escape_html(clean_sym)}</b>")
+            lines.append("   • <b>Quote:</b> unavailable from Upstox; no fallback price used.")
+            if quote_error:
+                lines.append(f"   • <i>{escape_html(quote_error[:160])}</i>")
+            lines.append("")
+            continue
 
-        is_bullish = chg >= 0
-        action = "BUY" if is_bullish else "SELL"
-        icon = "🟢" if is_bullish else "🔴"
-        
-        if "BANK" in clean_sym:
-            strike = round(spot_ltp / 100) * 100
-            opt_type = "CE" if is_bullish else "PE"
-            opt_symbol = f"BANKNIFTY {strike} {opt_type}"
-            opt_entry = round(spot_ltp * 0.0075, 1)
-            opt_sl = round(opt_entry * 0.82, 1)
-            opt_target = round(opt_entry * 1.35, 1)
-            entry_ts = int(now_ist.timestamp()) - 420
-        elif "NIFTY" in clean_sym:
-            strike = round(spot_ltp / 50) * 50
-            opt_type = "CE" if is_bullish else "PE"
-            opt_symbol = f"NIFTY {strike} {opt_type}"
-            opt_entry = round(spot_ltp * 0.0055, 1)
-            opt_sl = round(opt_entry * 0.80, 1)
-            opt_target = round(opt_entry * 1.40, 1)
-            entry_ts = int(now_ist.timestamp()) - 380
-        else:
-            opt_symbol = f"{clean_sym} Cash / EQ"
-            opt_entry = round(spot_ltp * 0.998, 1) if is_bullish else round(spot_ltp * 1.002, 1)
-            opt_sl = round(spot_ltp * 0.990, 1) if is_bullish else round(spot_ltp * 1.010, 1)
-            opt_target = round(spot_ltp * 1.015, 1) if is_bullish else round(spot_ltp * 0.985, 1)
-            entry_ts = int(now_ist.timestamp()) - 250
-
-        elapsed = int(now_ist.timestamp()) - entry_ts
-        drift = 1.08 if is_bullish else 0.94
-        current_opt_ltp = round(opt_entry * drift, 1) if opt_entry > 0 else spot_ltp
-        live_pnl_pts = round(current_opt_ltp - opt_entry, 1)
-        live_pnl_pct = round((live_pnl_pts / opt_entry * 100), 1) if opt_entry > 0 else 0.0
-
-        is_frozen = elapsed >= tf_dur
-        frozen_drift = 1.05 if is_bullish else 0.96
-        frozen_pnl_pts = round(opt_entry * (frozen_drift - 1.0), 1)
-        frozen_pnl_pct = round((frozen_pnl_pts / opt_entry * 100), 1) if opt_entry > 0 else 0.0
-
-        pnl_sign = "+" if live_pnl_pts >= 0 else ""
-        frz_sign = "+" if frozen_pnl_pts >= 0 else ""
-
-        lines.append(f"<b>{idx}. {icon} {escape_html(clean_sym)} · {action} {escape_html(opt_symbol)}</b>")
-        lines.append(f"   • <b>Spot LTP:</b> <code>₹{spot_ltp:,.2f}</code> ({chg_pct:+.2f}%)")
-        lines.append(f"   • <b>Entry:</b> ₹{opt_entry:,.1f} | <b>SL:</b> ₹{opt_sl:,.1f} | <b>Target:</b> ₹{opt_target:,.1f}")
-        
-        if is_frozen:
-            lines.append(f"   • <b>{timeframe} Final P&amp;L:</b> <code>{frz_sign}₹{frozen_pnl_pts:,.1f} ({frz_sign}{frozen_pnl_pct}%)</code> ❄️ <b>[FROZEN]</b>")
-        else:
-            rem_secs = max(0, tf_dur - elapsed)
-            lines.append(f"   • <b>{timeframe} P&amp;L:</b> Locking in {rem_secs // 60}m {rem_secs % 60}s ⏳")
-            
-        lines.append(f"   • <b>Live Running P&amp;L:</b> <b>{pnl_sign}₹{live_pnl_pts:,.1f} ({pnl_sign}{live_pnl_pct}%)</b> ⚡")
-        lines.append(f"   • <i>Signal: Orderflow accumulation above pivot ₹{round(spot_ltp*0.997, 1):,.1f}</i>")
+        change = q.get("change")
+        change_pct = q.get("change_pct")
+        try:
+            change_text = f"{float(change):+,.2f}" if change is not None else "—"
+        except (TypeError, ValueError):
+            change_text = "—"
+        try:
+            change_pct_text = f"{float(change_pct):+.2f}%" if change_pct is not None else "—"
+        except (TypeError, ValueError):
+            change_pct_text = "—"
+        provider = str(q.get("provider") or "Upstox")
+        freshness = "LIVE" if q.get("fresh") and provider not in ("close_fallback", "unavailable") else "LAST / NOT VERIFIED LIVE"
+        lines.append(f"<b>{idx}. {escape_html(clean_sym)} · {freshness}</b>")
+        lines.append(f"   • <b>LTP:</b> <code>₹{spot_ltp:,.2f}</code>")
+        lines.append(f"   • <b>Change:</b> {change_text} ({change_pct_text})")
+        lines.append(f"   • <b>Source:</b> {escape_html(provider)}")
+        if q.get("timestamp"):
+            lines.append(f"   • <b>Quote time:</b> {escape_html(q.get('timestamp'))}")
         lines.append("")
 
     lines.append("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-    lines.append("👇 <b>Select Timeframe to view signals &amp; freeze boundaries:</b>")
-    
+    lines.append("<b>For entry, option strike, premium, SL and targets:</b> request the official Upstox scalp / intraday / swing trade-plan analysis. Those levels are shown only when the required data and filters pass.")
     keyboard = make_timeframe_keyboard(timeframe)
     return "\n".join(lines), keyboard
+
 
 async def process_inbound_telegram_update(
     update: Dict[str, Any],
