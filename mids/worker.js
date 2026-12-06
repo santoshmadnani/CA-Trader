@@ -127,7 +127,8 @@ async function telegram(env, chatId, text) {
 }
 async function geminiSummary(env, prompt) {
   if (!env.GEMINI_API_KEY) return "AI summary unavailable: GEMINI_API_KEY is not configured.";
-  const model = env.GEMINI_MODEL || "gemini-2.5-flash";
+  const configuredModel = String(env.GEMINI_MODEL || "").trim();
+  const model = (!configuredModel || configuredModel === "gemini-2.5-flash") ? "gemini-3.5-flash-lite" : configuredModel;
   const url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + encodeURIComponent(env.GEMINI_API_KEY);
   const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.2, maxOutputTokens: 700 } }),
@@ -146,6 +147,297 @@ async function getBacktest(env, symbol, count = 100) {
   const n = Math.max(10, Math.min(100, Number(count) || 100));
   return caRequest(env, "/api/backtest/100-trades?symbol=" + encodeURIComponent(s) + "&timeframe=5m&count=" + n);
 }
+
+async function caAction(env, action, symbol, params = {}) {
+  const raw = await caRequest(env, "/api/mcp/query", {
+    method: "POST",
+    body: JSON.stringify({
+      query: action === "setup" ? "Get official Upstox-backed scalp, intraday and swing trade plans for " + symbol
+        : action === "analysis_pack" ? "Get the Upstox technical analysis pack for " + symbol
+        : "Get the official exchange session and holiday status",
+      action, symbol, params
+    })
+  });
+  if (!raw || raw.success === false) {
+    throw new Error(raw?.summary || raw?.data?.error || "CA Trader " + action + " request failed");
+  }
+  if (raw.data === undefined || raw.data === null) {
+    throw new Error("CA Trader " + action + " response did not contain data");
+  }
+  return raw.data;
+}
+async function getOfficialPlans(env, symbol) {
+  return caAction(env, "setup", symbol);
+}
+async function getMarketSession(env, segment = "NSE_EQ") {
+  return caAction(env, "market_session", "NIFTY", { segment });
+}
+async function getTechnicalPack(env, symbol, timeframe = "1D") {
+  return caAction(env, "analysis_pack", symbol, { timeframe });
+}
+async function getDailyHistory(env, symbol) {
+  const s = String(symbol || "").toUpperCase().replace(/[^A-Z0-9_-]/g, "");
+  if (!SYMBOLS.includes(s)) throw new Error("Unsupported index symbol: " + s);
+  return caRequest(env, "/api/mcp/historical/" + encodeURIComponent(s) + "?timeframe=1D&days=120");
+}
+function escapeHtml(value) {
+  return String(value === undefined || value === null ? "" : value)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function numberText(value, digits = 2) {
+  const n = num(value);
+  return n === null ? "N/A" : n.toLocaleString("en-IN", { minimumFractionDigits: 0, maximumFractionDigits: digits });
+}
+function signedText(value, digits = 1) {
+  const n = num(value);
+  return n === null ? "N/A" : (n > 0 ? "+" : "") + n.toFixed(digits);
+}
+function todayIST() {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: IST, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+}
+function rsi14(closes) {
+  if (!Array.isArray(closes) || closes.length < 15) return null;
+  let gain = 0, loss = 0;
+  for (let i = 1; i <= 14; i++) {
+    const d = closes[i] - closes[i - 1];
+    gain += Math.max(0, d);
+    loss += Math.max(0, -d);
+  }
+  let avgGain = gain / 14, avgLoss = loss / 14;
+  for (let i = 15; i < closes.length; i++) {
+    const d = closes[i] - closes[i - 1];
+    avgGain = (avgGain * 13 + Math.max(0, d)) / 14;
+    avgLoss = (avgLoss * 13 + Math.max(0, -d)) / 14;
+  }
+  if (avgLoss === 0) return 100;
+  return +(100 - 100 / (1 + avgGain / avgLoss)).toFixed(1);
+}
+function dailyMetrics(history) {
+  const today = todayIST();
+  const raw = Array.isArray(history?.candles) ? history.candles : [];
+  const candles = raw.map(c => ({
+    date: String(c.date_ist || c.date || c.timestamp || "").slice(0, 10),
+    high: num(c.high), low: num(c.low), close: num(c.close)
+  })).filter(c => c.date && c.date < today && c.high !== null && c.low !== null && c.close !== null)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const closes = candles.map(c => c.close);
+  const sma = n => closes.length >= n ? +(closes.slice(-n).reduce((a, b) => a + b, 0) / n).toFixed(2) : null;
+  const previous = candles[candles.length - 1] || null;
+  let pivots = { r1: null, r2: null, r3: null, s1: null, s2: null, s3: null, pivot: null };
+  if (previous) {
+    const h = previous.high, l = previous.low, c = previous.close;
+    const p = (h + l + c) / 3;
+    pivots = {
+      pivot: +p.toFixed(2),
+      r1: +(2 * p - l).toFixed(2),
+      r2: +(p + h - l).toFixed(2),
+      r3: +(h + 2 * (p - l)).toFixed(2),
+      s1: +(2 * p - h).toFixed(2),
+      s2: +(p - h + l).toFixed(2),
+      s3: +(l - 2 * (h - p)).toFixed(2)
+    };
+  }
+  return {
+    previous_session_date: previous?.date || null,
+    sma7: sma(7), sma20: sma(20), sma50: sma(50),
+    rsi14: rsi14(closes),
+    candles_used: candles.length,
+    last_daily_candle: previous,
+    ...pivots
+  };
+}
+function newsItems(payload) {
+  const x = payload?.data && typeof payload.data === "object" ? payload.data : payload;
+  const rows = Array.isArray(x?.events) ? x.events
+    : Array.isArray(x?.items) ? x.items
+    : Array.isArray(x?.articles) ? x.articles
+    : Array.isArray(x?.news) ? x.news : [];
+  return rows.slice().sort((a, b) => String(b.published_at || b.timestamp || "").localeCompare(String(a.published_at || a.timestamp || ""))).slice(0, 3);
+}
+function planFactorText(plan) {
+  const factors = plan?.factors || {};
+  const weights = plan?.weights || {};
+  const names = {
+    trend: "Trend", vwap: "VWAP", momentum: "Momentum",
+    structure: "Price structure", ma_crossover: "SMA crossover"
+  };
+  const order = ["trend", "vwap", "momentum", "structure", "ma_crossover"];
+  const parts = [];
+  for (const key of order) {
+    const score = num(factors[key]);
+    const weight = num(weights[key]);
+    if (score === null || weight === null || weight <= 0) continue;
+    parts.push(names[key] + " " + signedText(score, 0) + " ×" + Math.round(weight * 100) + "% (" + signedText(score * weight, 1) + " pts)");
+  }
+  return parts.length ? parts.join(" · ") : "Factor breakdown unavailable";
+}
+function planBasis(plan) {
+  const bits = [];
+  if (plan?.reason) bits.push(plan.reason);
+  if (plan?.instructions && ["BUY", "SELL"].includes(plan.decision) && !plan.expired) bits.push(plan.instructions);
+  const htf = Array.isArray(plan?.higher_timeframes) ? plan.higher_timeframes.map(x => x.text).filter(Boolean) : [];
+  if (htf.length) bits.push("Higher timeframes: " + htf.join("; "));
+  const ma = plan?.ma_crossover || {};
+  const tfMa = ma.timeframe || {};
+  const dayMa = ma.daily_confirmation || {};
+  if (tfMa.available) bits.push("SMA alignment (" + (tfMa.timeframe || plan.timeframe) + "): " + (tfMa.alignment || "N/A") +
+    "; 7/20 cross " + (tfMa.cross_7_20 || "N/A") + "; 7/50 cross " + (tfMa.cross_7_50 || "N/A"));
+  if (ma.filter_applied) bits.push("Daily SMA7/20 confirmation: " + (ma.filter_passed ? "passed" : "not passed") +
+    (dayMa.alignment ? " (" + dayMa.alignment + ")" : ""));
+  const conf = plan?.confluence;
+  if (conf?.reasons?.length) bits.push("Confluence: " + conf.reasons.join("; "));
+  if (conf?.notes?.length) bits.push(conf.notes.slice(0, 2).join("; "));
+  return bits.join(" | ") || "No additional rationale returned by the official plan engine.";
+}
+function planReportBlock(plan) {
+  const horizon = String(plan?.label || plan?.horizon || "Plan");
+  const tf = plan?.timeframe || "N/A";
+  const decisionRaw = String(plan?.decision || "NO_TRADE").toUpperCase();
+  const expired = !!plan?.expired;
+  const liveSide = plan?.available && !expired && ["BUY", "SELL"].includes(decisionRaw);
+  const option = liveSide && plan?.option && num(plan.option.ltp) !== null ? plan.option : null;
+  const recommendation = !liveSide ? "NO TRADE" : decisionRaw === "BUY" ? "BUY CALL" : "BUY PUT";
+  const entry = option ? money(option.entry_low) + " – " + money(option.entry_high) : "N/A — verified option-premium levels unavailable";
+  const t1 = option ? money(option.target_1) : "N/A";
+  const t2 = option ? money(option.target_2) : "N/A";
+  const sl = option ? money(option.stop_loss) : "N/A";
+  const contract = option ? [option.symbol || option.strike, option.option_type].filter(Boolean).join(" ") : "No verified contract";
+  const score = num(plan?.score);
+  const gate = num(plan?.gate);
+  const confidence = plan?.confidence;
+  const track = plan?.track_record || {};
+  const hist = confidence?.available
+    ? numberText(confidence.pct, 1) + "% estimated T1-before-stop rate after fill; n=" + (confidence.n ?? "N/A") +
+      "; 95% Wilson interval " + numberText(confidence.ci_low, 1) + "–" + numberText(confidence.ci_high, 1) + "%; " +
+      ((confidence.from && confidence.to) ? confidence.from + " to " + confidence.to : "period N/A")
+    : (confidence?.reason || "Historical hit-rate sample not available yet");
+  const edge = plan?.edge ? (plan.edge.grade || "N/A") + " — " + (plan.edge.label || plan.edge.why || "") : "N/A";
+  const tfMa = plan?.ma_crossover?.timeframe || {};
+  const maLine = tfMa.available
+    ? "Timeframe SMA7/20/50: " + [tfMa.sma7, tfMa.sma20, tfMa.sma50].map(x => x === null || x === undefined ? "N/A" : numberText(x)).join(" / ") +
+      " (" + (tfMa.alignment || "N/A") + ")"
+    : "Timeframe SMA7/20/50: unavailable";
+  const confidenceLine = confidence?.available
+    ? "Backtest: " + hist + "; expectancy after costs " + (confidence.expectancy_net_r === null || confidence.expectancy_net_r === undefined ? "N/A" : signedText(confidence.expectancy_net_r, 2) + "R") +
+      "; filled trades " + (track.filled ?? confidence.n ?? "N/A")
+    : "Backtest: " + hist + (track.filled !== undefined ? "; filled trades " + track.filled : "");
+  return [
+    "<b>" + escapeHtml(horizon) + " · " + escapeHtml(tf) + "</b>",
+    "Recommendation: <b>" + escapeHtml(recommendation) + "</b>" + (expired ? " (previous entry window expired)" : ""),
+    "Entry: " + escapeHtml(entry) + (option ? " · Contract: " + escapeHtml(contract) + " · Premium LTP: " + money(option.ltp) : ""),
+    "Target 1: " + escapeHtml(t1) + " · Target 2: " + escapeHtml(t2) + " · Target 3: N/A (official engine provides T1/T2 only)",
+    "Stop loss: " + escapeHtml(sl),
+    "Underlying reference (not option premium): " + (liveSide ? money(plan.entry_low) + " – " + money(plan.entry_high) : "N/A"),
+    "Score: " + (score === null ? "N/A" : signedText(score, 1) + "/100") + (gate === null ? "" : " · Trade gate ±" + numberText(gate, 0)),
+    "Factor scores × weight: " + escapeHtml(planFactorText(plan)),
+    escapeHtml(maLine),
+    escapeHtml(confidenceLine),
+    "Edge grade: " + escapeHtml(edge),
+    "Basis: " + escapeHtml(planBasis(plan).slice(0, 460)),
+    option?.basis ? "<i>Option premium levels are delta/gamma estimates; theta and implied-volatility changes are not included.</i>" : ""
+  ].filter(Boolean).join("\n");
+}
+async function buildSymbolReport(env, symbol, label) {
+  const s = String(symbol || "").toUpperCase();
+  const [quoteResult, planResult, historyResult, newsResult] = await Promise.allSettled([
+    getQuote(env, s),
+    getOfficialPlans(env, s),
+    getDailyHistory(env, s),
+    getNews(env, s, 40)
+  ]);
+  const quote = quoteResult.status === "fulfilled" ? quoteResult.value : null;
+  const planData = planResult.status === "fulfilled" ? planResult.value : null;
+  const plans = Array.isArray(planData?.plans) ? planData.plans : [];
+  const history = historyResult.status === "fulfilled" ? historyResult.value : null;
+  const metrics = dailyMetrics(history);
+  const news = newsResult.status === "fulfilled" ? newsItems(newsResult.value) : [];
+  const qAsOf = quote?.as_of || null;
+  const now = new Date().toLocaleString("en-IN", { timeZone: IST, dateStyle: "medium", timeStyle: "short" });
+  const newsLines = news.length ? news.map((item, i) => {
+    const title = String(item.headline || item.event || item.title || "Untitled").slice(0, 145);
+    const source = String(item.source || "Source N/A").slice(0, 45);
+    const published = String(item.published_at || item.timestamp || "time N/A").slice(0, 35);
+    const sentiment = String(item.sentiment || "unclassified").slice(0, 18);
+    return (i + 1) + ". " + escapeHtml(title) + " [" + escapeHtml(sentiment) + "]\n   " + escapeHtml(source) + " · " + escapeHtml(published);
+  }).join("\n") : (newsResult.status === "rejected" ? "News unavailable: " + escapeHtml(newsResult.reason?.message || "source error") : "No news events returned by the source.");
+  const planBlocks = plans.length ? plans.map(planReportBlock).join("\n\n") : (
+    planResult.status === "rejected" ? "Official trade plans unavailable: " + escapeHtml(planResult.reason?.message || "source error") : "No official plans returned by Upstox."
+  );
+  const marketData = {
+    symbol: s,
+    ltp: quote?.ltp,
+    previous_close: quote?.previous_close,
+    quote_as_of: qAsOf,
+    source_freshness: freshness(qAsOf),
+    daily_metrics: metrics,
+    plans: plans.map(p => ({
+      horizon: p.horizon, timeframe: p.timeframe, decision: p.decision, expired: !!p.expired,
+      score: p.score, gate: p.gate, factors: p.factors, weights: p.weights,
+      option: p.option || null, reason: p.reason, higher_timeframes: p.higher_timeframes,
+      confidence: p.confidence, track_record: p.track_record, edge: p.edge
+    })),
+    news: news.map(n => ({ headline: n.headline || n.event || n.title, source: n.source, published_at: n.published_at || n.timestamp, sentiment: n.sentiment }))
+  };
+  let aiSummary = "AI summary unavailable: no summary returned.";
+  try {
+    aiSummary = await geminiSummary(env,
+      "Write a concise 3-5 sentence Indian index market brief for " + s + " for a human options buyer. Use only the JSON facts below. " +
+      "Distinguish N/A from negative signals. Do not invent values, events, price levels, option premiums, news, or certainty. " +
+      "State whether the official plans say BUY CALL, BUY PUT or NO TRADE. Treat historical hit rate as sample evidence, not a guarantee. " +
+      "Do not turn expired plans into live calls. If source freshness is stale or unknown, say so. Keep under 550 characters.\n" +
+      JSON.stringify(marketData).slice(0, 9000));
+  } catch (e) {
+    aiSummary = "AI summary unavailable: " + e.message;
+  }
+  const level = (name, value) => name + ": " + (value === null || value === undefined ? "N/A" : money(value));
+  const dailyLine = [
+    "Previous completed daily candle: " + (metrics.previous_session_date || "N/A"),
+    "Resistance 1: " + (metrics.r1 === null ? "N/A" : money(metrics.r1)),
+    "Resistance 2: " + (metrics.r2 === null ? "N/A" : money(metrics.r2)),
+    "Resistance 3: " + (metrics.r3 === null ? "N/A" : money(metrics.r3)),
+    "Support 1: " + (metrics.s1 === null ? "N/A" : money(metrics.s1)),
+    "Support 2: " + (metrics.s2 === null ? "N/A" : money(metrics.s2)),
+    "Support 3: " + (metrics.s3 === null ? "N/A" : money(metrics.s3)),
+    "Daily SMA 7: " + (metrics.sma7 === null ? "N/A" : money(metrics.sma7)),
+    "Daily SMA 20: " + (metrics.sma20 === null ? "N/A" : money(metrics.sma20)),
+    "Daily SMA 50: " + (metrics.sma50 === null ? "N/A" : money(metrics.sma50)),
+    "RSI (14), daily candles: " + (metrics.rsi14 === null ? "N/A" : numberText(metrics.rsi14, 1)),
+    "Level basis: classic floor pivots from previous completed daily OHLC; daily SMAs use completed Upstox daily closes."
+  ].join("\n");
+  const quoteBlock = quote
+    ? "LTP: " + money(quote.ltp) + "\nPrevious close: " + money(quote.previous_close) +
+      "\nChange: " + (quote.change === null ? "N/A" : signedText(quote.change, 2) + " (" + signedText(quote.change_pct, 2) + "%)") +
+      "\nQuote timestamp: " + (qAsOf || "N/A") + " · freshness: " + freshness(qAsOf).freshness
+    : "LTP: N/A · Previous close: N/A · Quote unavailable: " + escapeHtml(quoteResult.reason?.message || "source error");
+  const message =
+    "📊 <b>MIDS " + escapeHtml(label) + " · " + escapeHtml(s) + "</b>\n" +
+    escapeHtml(now) + " IST · Source: CA Trader / Upstox\n\n" +
+    "<b>1–2. MARKET PRICE</b>\n" + quoteBlock + "\n\n" +
+    "<b>3–8. SUPPORT & RESISTANCE</b>\n" + escapeHtml(dailyLine) + "\n\n" +
+    "<b>9–14. TRADE PLANS (OPTIONS BUYING ONLY)</b>\n" + planBlocks + "\n\n" +
+    "<b>19. NEWS</b>\n" + newsLines + "\n\n" +
+    "<b>20. BASIS OF RECOMMENDATION</b>\n" +
+    "Official CA Trader plan engine: Upstox candles, higher-timeframe confirmation, trend/VWAP/momentum/structure/SMA crossover scores, and its measured backtest/forward record. " +
+    "Factor percentages are the engine's configured weights; confidence and backtest rate are historical sample statistics, not a promise.\n\n" +
+    "<b>21. AI SUMMARY</b>\n" + escapeHtml(String(aiSummary).slice(0, 650)) + "\n\n" +
+    "<i>All price levels are underlying or option-premium values exactly as labelled. N/A means the source did not provide the value. Historical performance is not a guarantee. Manual execution only; this bot never places orders.</i>";
+  return message.slice(0, 3900);
+}
+async function sendIndexReport(env, label) {
+  if (!env.MIDS_KV) throw new Error("Bind a Cloudflare KV namespace named MIDS_KV to enable scheduled Telegram reports.");
+  const chatId = await env.MIDS_KV.get("telegram_chat_id");
+  if (!chatId) throw new Error("No Telegram chat registered. Send /start to your bot first.");
+  // Do not send scheduled reports on weekends or exchange holidays. Pre-market weekdays
+  // remain eligible even though the regular session is not open yet.
+  const session = await getMarketSession(env, "NSE_EQ");
+  if (!session || typeof session.is_holiday !== "boolean") throw new Error("Exchange calendar did not return a verified holiday flag; scheduled report suppressed.");
+  if (session.is_holiday || String(session.reason || "").toLowerCase() === "weekend") return;
+  for (const symbol of SYMBOLS) {
+    const message = await buildSymbolReport(env, symbol, label);
+    await telegram(env, chatId, message);
+  }
+}
+
 function compactData(value, max = 2600) {
   return JSON.stringify(value, null, 2).slice(0, max).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
 }
@@ -180,8 +472,8 @@ async function handleTelegram(env, update) {
   const c = (cmd || "").toLowerCase().split("@")[0];
   if (c === "/start" || c === "/help") {
     await telegram(env, chatId, "🤖 <b>MIDS — Market Intelligence & Decision System</b>\n\n" +
-      "/quote NIFTY — index quote\n/quote BANKNIFTY\n/quote SENSEX\n/options NIFTY — option chain summary\n/setup NIFTY — current model setup\n/analysis BANKNIFTY — setup + option chain + news + quote\n/news BANKNIFTY — latest market news\n/setups BANKNIFTY — recorded setups\n/backtest BANKNIFTY — historical backtest\n/status — service status\n\n" +
-      "Scheduled reports: 7:30 AM and 8:30 AM IST on weekdays (requires MIDS_KV binding).\nManual trading only. This bot never places orders.");
+      "/quote NIFTY — formatted index quote\n/options NIFTY — option-chain summary\n/setup NIFTY — full formatted trade plan report\n/analysis BANKNIFTY — full 21-field market report\n/news BANKNIFTY — latest market news\n/setups BANKNIFTY — readable recorded setup history\n/backtest BANKNIFTY — concise historical statistics\n/status — service status\n\n" +
+      "Scheduled reports: 7:30 AM and 8:30 AM IST on NSE trading weekdays only; weekends and exchange holidays are suppressed.\nOptions buying analysis only. Manual execution only; this bot never places orders.");
     return;
   }
   if (c === "/status") {
@@ -243,32 +535,13 @@ async function handleTelegram(env, update) {
     } catch(e) { await telegram(env, chatId, "⚠️ News unavailable: " + e.message); }
     return;
   }
-  if (c === "/analysis") {
+  if (c === "/analysis" || c === "/setup") {
     const s = String(arg || "NIFTY").toUpperCase();
     if (!SYMBOLS.includes(s)) { await telegram(env, chatId, "Supported indices: " + SYMBOLS.join(", ")); return; }
     try {
-      const results = await Promise.allSettled([
-        caRequest(env, "/api/recommendations/" + encodeURIComponent(s)),
-        getOptionChain(env, s),
-        getNews(env, s, 20),
-        getQuote(env, s)
-      ]);
-      const labels = ["MODEL SETUP","OPTION CHAIN","NEWS","QUOTE"];
-      const blocks = results.map((r,i) => labels[i] + ": " + (r.status === "fulfilled" ? compactData(r.value, i===2?1100:1250) : "UNAVAILABLE — " + r.reason.message));
-      const msg = "📚 <b>" + s + " MULTI-SOURCE ANALYSIS</b>\n\n" + blocks.join("\n\n") +
-        "\n\n<i>This is a source aggregation, not yet the complete indicator/pattern pack. Confirm timestamps and session. No automatic orders.</i>";
-      await telegram(env, chatId, msg.slice(0,3900));
-    } catch(e) { await telegram(env, chatId, "⚠️ Analysis unavailable: " + e.message); }
-    return;
-  }
-  if (c === "/setup") {
-    const s = String(arg || "NIFTY").toUpperCase();
-    if (!SYMBOLS.includes(s)) { await telegram(env, chatId, "Supported indices: " + SYMBOLS.join(", ")); return; }
-    try {
-      const d = await caRequest(env, "/api/recommendations/" + encodeURIComponent(s));
-      await telegram(env, chatId, "📌 <b>" + s + " CURRENT MODEL ANALYSIS</b>\n<pre>" + compactData(d, 2600) +
-        "</pre>\nTreat as analysis, not an instruction. Confirm freshness, option premium, liquidity and risk before manual execution.");
-    } catch (e) { await telegram(env, chatId, "⚠️ Model analysis unavailable: " + e.message); }
+      const label = c === "/setup" ? "ON-DEMAND SETUP" : "ON-DEMAND FULL REPORT";
+      await telegram(env, chatId, await buildSymbolReport(env, s, label));
+    } catch (e) { await telegram(env, chatId, "⚠️ MIDS report unavailable: " + escapeHtml(e.message)); }
     return;
   }
   if (c === "/setups") {
@@ -276,9 +549,21 @@ async function handleTelegram(env, update) {
     if (!SYMBOLS.includes(s)) { await telegram(env, chatId, "Supported indices: " + SYMBOLS.join(", ")); return; }
     try {
       const d = await getRecommendationHistory(env, s, 8);
-      await telegram(env, chatId, "🗂️ <b>" + s + " RECORDED SETUPS</b>\n<pre>" + compactData(d, 3000) +
-        "</pre>\nThese are historical/recorded entries; check timestamps and status before treating any as active.");
-    } catch(e) { await telegram(env, chatId, "⚠️ Setup history unavailable: " + e.message); }
+      const items = Array.isArray(d?.items) ? d.items : Array.isArray(d?.data?.items) ? d.data.items : [];
+      const rows = items.slice(0, 8).map((x, i) => {
+        const dt = [x.date, x.time].filter(Boolean).join(" ");
+        return (i + 1) + ". " + (x.recommendation || x.decision || "N/A") + " · " + (x.timeframe || "TF N/A") +
+          (dt ? " · " + dt : "") + "\n   Entry " + (x.entry ?? x.entry_low ?? "N/A") +
+          " · SL " + (x.stop_loss ?? "N/A") + " · Target " + (x.target ?? x.target_1 ?? "N/A") +
+          " · Status " + (x.status || x.outcome || "N/A");
+      });
+      const stats = d?.stats || {};
+      const summary = Object.keys(stats).length ? "\n\nHorizon stats: " + Object.entries(stats).map(([k,v]) =>
+        k + " issued " + (v.issued ?? "N/A") + ", closed " + (v.closed ?? "N/A") + ", target-hit " + (v.target_hit_pct ?? "N/A") + "%").join(" · ") : "";
+      await telegram(env, chatId, "🗂️ <b>" + s + " RECORDED SETUPS</b>\n" +
+        (rows.join("\n") || "No recorded setups returned.") + summary +
+        "\n\n<i>These are historical records, not necessarily active trade instructions. Verify date, status and freshness.</i>");
+    } catch(e) { await telegram(env, chatId, "⚠️ Setup history unavailable: " + escapeHtml(e.message)); }
     return;
   }
   if (c === "/backtest") {
@@ -286,9 +571,21 @@ async function handleTelegram(env, update) {
     if (!SYMBOLS.includes(s)) { await telegram(env, chatId, "Supported indices: " + SYMBOLS.join(", ")); return; }
     try {
       const d = await getBacktest(env, s, 100);
-      await telegram(env, chatId, "🧪 <b>" + s + " 100-TRADE BACKTEST</b>\n<pre>" + compactData(d, 3000) +
-        "</pre>\nHistorical results are not a guarantee of future performance. Check sample size, period, costs and drawdown.");
-    } catch(e) { await telegram(env, chatId, "⚠️ Backtest unavailable: " + e.message); }
+      const x = d?.data && typeof d.data === "object" ? d.data : d;
+      const pick = (...keys) => { for (const k of keys) if (x?.[k] !== undefined && x[k] !== null) return x[k]; return null; };
+      const lines = [
+        "Sample / trades: " + (pick("total_trades","trades_count","count","sample_size","signals") ?? "N/A"),
+        "Win rate: " + (pick("win_rate_pct","win_rate","accuracy_pct","accuracy") ?? "N/A") + "%",
+        "Profit factor: " + (pick("profit_factor") ?? "N/A"),
+        "Net expectancy: " + (pick("expectancy_r_net","expectancy_net_r","expectancy_r") ?? "N/A"),
+        "Period: " + (pick("from","start_date") ?? "N/A") + " to " + (pick("to","end_date") ?? "N/A"),
+        "Drawdown: " + (pick("max_drawdown_pct","max_drawdown") ?? "N/A")
+      ];
+      const known = lines.some(line => !line.endsWith("N/A"));
+      await telegram(env, chatId, "🧪 <b>" + s + " HISTORICAL BACKTEST</b>\n" +
+        (known ? lines.join("\n") : "Backtest response received, but the provider did not return the recognised summary fields. No raw JSON is shown.") +
+        "\n\n<i>Historical replay is not a forecast. Confirm sample size, dates, costs, slippage and whether results are out-of-sample.</i>");
+    } catch(e) { await telegram(env, chatId, "⚠️ Backtest unavailable: " + escapeHtml(e.message)); }
     return;
   }
   await telegram(env, chatId, "Unknown command. Send /help for available commands.");
