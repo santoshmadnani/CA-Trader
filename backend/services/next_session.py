@@ -165,6 +165,173 @@ def predict(rows: list[dict[str, Any]]) -> dict[str, Any]:
     k, cov = range_multiplier(hist)
     out["expected_range"] = {"low": round(last["close"] - k * last["atr"], 2), "high": round(last["close"] + k * last["atr"], 2),
                              "k_atr": k, "historical_coverage_pct": cov}
+
+    # Robust close estimate from the nearest historical sessions in the same feature space.
+    # This is an analogue estimate, not a guaranteed target or an extra model probability.
+    labelled_returns = [r for r in hist if "next_ret" in r and np.isfinite(float(r["next_ret"]))]
+    if labelled_returns:
+        scales = {}
+        for f in FEATURES:
+            vals = np.asarray([float(r[f]) for r in hist], dtype=float)
+            sd = float(np.std(vals))
+            scales[f] = sd if sd > 1e-8 else 1.0
+        distances = []
+        for r in labelled_returns:
+            d2 = sum(((float(r[f]) - float(last[f])) / scales[f]) ** 2 for f in FEATURES)
+            distances.append((float(np.sqrt(d2)), float(r["next_ret"]), r["date"]))
+        analog_n = min(30, len(distances))
+        analogs = sorted(distances, key=lambda x: x[0])[:analog_n]
+        returns = sorted(x[1] for x in analogs)
+
+        def _q(values: list[float], qv: float) -> float:
+            if len(values) == 1:
+                return values[0]
+            pos = (len(values) - 1) * qv
+            lo_i, hi_i = int(pos), min(len(values) - 1, int(pos) + 1)
+            frac = pos - lo_i
+            return values[lo_i] * (1 - frac) + values[hi_i] * frac
+
+        r20, r50, r80 = _q(returns, 0.20), _q(returns, 0.50), _q(returns, 0.80)
+        out["close_analogue"] = {
+            "expected_close": round(float(last["close"]) * (1 + r50), 2),
+            "low_20": round(float(last["close"]) * (1 + r20), 2),
+            "high_80": round(float(last["close"]) * (1 + r80), 2),
+            "median_return_pct": round(r50 * 100, 3),
+            "sample_size": analog_n,
+            "method": "median next-session return of the 30 nearest historical feature analogues",
+            "analogue_dates": [x[2] for x in analogs[:5]]
+        }
+    else:
+        out["close_analogue"] = {"available": False, "reason": "not enough labelled next-session returns"}
+
     p = out["p_up"]
     out["bias"] = "UP" if p >= 57 else "DOWN" if p <= 43 else "NEUTRAL"
     return out
+
+
+def intraday_gap_statistics(daily: list[dict[str, Any]], intraday: list[dict[str, Any]],
+                            min_gap_pct: float = 0.05) -> dict[str, Any]:
+    """One-year descriptive gap-fill and 09:15–11:00 studies from actual Upstox OHLC candles."""
+    def _dt(c: dict[str, Any]) -> datetime | None:
+        raw = c.get("timestamp")
+        if raw is None:
+            return None
+        try:
+            if isinstance(raw, (int, float)):
+                dt = datetime.fromtimestamp(float(raw) / 1000.0, tz=timezone.utc)
+            else:
+                dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=IST)
+            return dt.astimezone(IST)
+        except Exception:
+            return None
+
+    daily_rows = []
+    for c in daily or []:
+        try:
+            d = _d(c)
+            op, hi, lo, cl = (float(c[k]) for k in ("open", "high", "low", "close"))
+            if op > 0 and cl > 0:
+                daily_rows.append((d, op, hi, lo, cl))
+        except Exception:
+            continue
+    daily_rows.sort(key=lambda x: x[0])
+
+    by_day: dict[date, list[tuple[datetime, dict[str, Any]]]] = {}
+    for c in intraday or []:
+        dt = _dt(c)
+        if dt is not None:
+            by_day.setdefault(dt.date(), []).append((dt, c))
+    for bars in by_day.values():
+        bars.sort(key=lambda x: x[0])
+
+    gap_rows = []
+    morning_rows = []
+    for i in range(1, len(daily_rows)):
+        d, op, hi, lo, cl = daily_rows[i]
+        prev_close = daily_rows[i - 1][4]
+        gap_pct = (op / prev_close - 1) * 100 if prev_close else 0.0
+        if abs(gap_pct) >= min_gap_pct:
+            side = "UP" if gap_pct > 0 else "DOWN"
+            bars = by_day.get(d, [])
+            filled = lo <= prev_close if side == "UP" else hi >= prev_close
+            first_fill = None
+            for dt, bar in bars:
+                bar_lo = float(bar.get("low") or bar.get("close") or 0)
+                bar_hi = float(bar.get("high") or bar.get("close") or 0)
+                crossed = bar_lo <= prev_close if side == "UP" else bar_hi >= prev_close
+                if crossed:
+                    first_fill = dt + timedelta(minutes=5)  # bar timestamp is its start time
+                    break
+            gap_rows.append({
+                "date": d.isoformat(), "side": side, "gap_pct": round(gap_pct, 3),
+                "gap_points": round(op - prev_close, 2), "filled_by_close": bool(filled),
+                "first_fill_time": first_fill.strftime("%H:%M") if first_fill else None,
+                "intraday_bars": len(bars)
+            })
+
+        bars = [(dt, bar) for dt, bar in by_day.get(d, []) if (dt.hour, dt.minute) >= (9, 15) and (dt.hour, dt.minute) < (11, 0)]
+        if len(bars) >= 10:
+            first_open = float(bars[0][1].get("open") or bars[0][1].get("close") or 0)
+            last_close = float(bars[-1][1].get("close") or 0)
+            highs = [float(x.get("high") or x.get("close") or 0) for _, x in bars]
+            lows = [float(x.get("low") or x.get("close") or 0) for _, x in bars]
+            if first_open > 0 and last_close > 0:
+                morning_rows.append({
+                    "date": d.isoformat(),
+                    "return_pct": (last_close / first_open - 1) * 100,
+                    "return_points": last_close - first_open,
+                    "high_from_open_pct": (max(highs) / first_open - 1) * 100,
+                    "low_from_open_pct": (min(lows) / first_open - 1) * 100
+                })
+
+    def _gap_summary(rows: list[dict[str, Any]], side: str) -> dict[str, Any]:
+        group = [r for r in rows if r["side"] == side]
+        n = len(group)
+        filled = [r for r in group if r["filled_by_close"]]
+        timed = [r for r in group if r["first_fill_time"]]
+        def _time_pct(cutoff: str) -> float | None:
+            if not timed:
+                return None
+            return round(sum(1 for r in timed if r["first_fill_time"] <= cutoff) / n * 100, 1)
+        gaps = sorted(abs(float(r["gap_pct"])) for r in group)
+        def _q(qv: float) -> float | None:
+            if not gaps:
+                return None
+            pos = (len(gaps) - 1) * qv
+            low_i, high_i = int(pos), min(len(gaps) - 1, int(pos) + 1)
+            return round(gaps[low_i] * (1 - (pos - low_i)) + gaps[high_i] * (pos - low_i), 3)
+        return {
+            "sessions": n, "filled_by_close": len(filled),
+            "fill_pct": round(len(filled) / n * 100, 1) if n else None,
+            "filled_by_0930_pct": _time_pct("09:30"),
+            "filled_by_1000_pct": _time_pct("10:00"),
+            "filled_by_1100_pct": _time_pct("11:00"),
+            "median_gap_pct": _q(0.50), "p25_gap_pct": _q(0.25), "p75_gap_pct": _q(0.75),
+            "timed_fill_sessions": len(timed)
+        }
+
+    up = _gap_summary(gap_rows, "UP")
+    down = _gap_summary(gap_rows, "DOWN")
+    mret = [float(r["return_pct"]) for r in morning_rows]
+    mpoints = [float(r["return_points"]) for r in morning_rows]
+    def _median(vals: list[float]) -> float | None:
+        return round(float(np.median(vals)), 3) if vals else None
+    return {
+        "source": "Upstox daily and native 5-minute candles",
+        "daily_sessions": len(daily_rows),
+        "intraday_sessions_with_bars": len(by_day),
+        "gap_threshold_pct": min_gap_pct,
+        "gap_refill": {"up_gaps": up, "down_gaps": down, "sample": len(gap_rows)},
+        "morning_0915_1100": {
+            "sessions": len(morning_rows),
+            "positive_pct": round(sum(1 for x in mret if x > 0) / len(mret) * 100, 1) if mret else None,
+            "negative_pct": round(sum(1 for x in mret if x < 0) / len(mret) * 100, 1) if mret else None,
+            "median_return_pct": _median(mret),
+            "median_return_points": _median(mpoints),
+            "median_high_from_open_pct": _median([float(x["high_from_open_pct"]) for x in morning_rows]),
+            "median_low_from_open_pct": _median([float(x["low_from_open_pct"]) for x in morning_rows])
+        },
+        "sample_dates": [r["date"] for r in gap_rows[-5:]]
+    }
