@@ -1064,6 +1064,59 @@ async function runLiveRecommendationScan(env) {
   });
 }
 
+function assessReportQuality(report) {
+  const message = String(report?.message || "");
+  const required = [
+    "1. Market price", "2. Market structure and daily levels",
+    "3. Technical indicators and chart patterns", "4. Derivatives and option-chain context",
+    "5. Official trade plans and opening confirmation", "6. Global market context",
+    "7. News and catalysts", "8. Independent Gemini analyst desk",
+    "9. Chief strategist summary", "10. Data quality and limitations"
+  ];
+  const missing_sections = required.filter(title => !message.includes(title));
+  const chunks = message ? splitTelegramChunks(message) : [];
+  const chunks_valid = chunks.length > 0 && chunks.every(chunk => chunk.length <= 3500);
+  const image_valid = Number(report?.imageBytes?.byteLength || 0) >= 8;
+  return {
+    ok: missing_sections.length === 0 && chunks_valid && image_valid,
+    missing_sections, chunks_valid, chunk_count: chunks.length,
+    message_characters: message.length, image_bytes: Number(report?.imageBytes?.byteLength || 0)
+  };
+}
+
+async function runAutomatedCanary(env) {
+  const started = Date.now();
+  const chatId = await env.MIDS_KV?.get("telegram_chat_id");
+  if (!chatId || !env.TELEGRAM_BOT_TOKEN) {
+    await recordDiagnostic(env, { type: "automated_canary", ok: false, error: "Telegram chat or bot token is not configured" });
+    return;
+  }
+  try {
+    const report = await buildSymbolReport(env, "NIFTY", "Automated daily quality check");
+    const quality = assessReportQuality(report);
+    if (!quality.ok) {
+      await recordDiagnostic(env, { type: "automated_canary", ok: false, ...quality, duration_ms: Date.now() - started });
+      await telegram(env, chatId,
+        "⚠️ <b>MIDS automated quality check: FAILED</b>\\n" +
+        "Missing sections: " + (quality.missing_sections.join(", ") || "none") +
+        "\\nTelegram chunking: " + (quality.chunks_valid ? "passed" : "failed") +
+        "\\nSummary image: " + (quality.image_bytes > 0 ? "rendered" : "missing") +
+        "\\nCheck /diagnostics before relying on reports.");
+      return;
+    }
+    await telegram(env, chatId,
+      "✅ <b>MIDS automated daily quality check: PASS</b>\\n" +
+      "NIFTY report: all 10 required sections present · " + quality.chunk_count + " Telegram text chunk(s) valid" +
+      "\\nSummary image: " + (quality.image_bytes / 1024).toFixed(1) + " KB rendered" +
+      "\\nThe PNG is attached. Report/data quality and stage timings are recorded in /diagnostics.");
+    await telegramPhoto(env, chatId, report.imageBytes, "MIDS daily report-pipeline self-test · PASS");
+    await recordDiagnostic(env, { type: "automated_canary", ok: true, ...quality, duration_ms: Date.now() - started, image_sent: true });
+  } catch (error) {
+    await recordDiagnostic(env, { type: "automated_canary", ok: false, error: String(error?.message || error).slice(0, 500), duration_ms: Date.now() - started });
+    try { await telegram(env, chatId, "❌ <b>MIDS automated daily quality check: FAILED</b>\\n" + escapeHtml(String(error?.message || error).slice(0, 350)) + "\\nDetails are stored in /diagnostics."); } catch {}
+  }
+}
+
 async function runDailyLearningReview(env) {
   const started = Date.now();
   if (!env.MIDS_KV) return;
@@ -1076,6 +1129,7 @@ async function runDailyLearningReview(env) {
     await recordDiagnostic(env, { type: "daily_learning", ok: true, skipped: "Holiday or weekend" });
     return;
   }
+  await runAutomatedCanary(env);
   const symbols = SYMBOLS;
   const datasets = await Promise.all(symbols.map(async symbol => {
     const [history, backtest] = await Promise.all([
@@ -1399,4 +1453,4 @@ export default {
   }
 };
 
-export { splitTelegramChunks, humanizeField, midsAlertQualifies, createSummaryImage };
+export { splitTelegramChunks, humanizeField, midsAlertQualifies, createSummaryImage, assessReportQuality };
