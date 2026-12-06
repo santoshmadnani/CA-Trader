@@ -26,8 +26,15 @@ jobs:
           else
             echo "Unit-test file is introduced by the MIDS quality PR; skipping on the legacy base branch."
           fi
-      - name: Verify required routes and no order execution
+      - name: Verify report, image, scanner and diagnostics are present
         run: |
+          grep -q 'async function createSummaryImage' mids/worker.js
+          grep -q 'async function runLiveRecommendationScan' mids/worker.js
+          grep -q 'async function runDailyLearningReview' mids/worker.js
+          grep -q 'async function readDiagnostics' mids/worker.js
+          grep -q 'midsAlertQualifies' mids/worker.js
+          grep -q 'telegramPhoto' mids/worker.js
           grep -q '"/telegram/webhook"' mids/worker.js
-          grep -q '"/api/market/quote/"' mids/worker.js
+      - name: Prevent order execution in MIDS Worker
+        run: |
           ! grep -Eqi 'place_order|submit_order|/orders' mids/worker.js
