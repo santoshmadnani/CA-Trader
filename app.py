@@ -12449,6 +12449,66 @@ async def api_signals_backtest(instrument: str, user: dict[str, Any] = Depends(r
     return {"instrument": instrument, "root": root,
             "results": {h: {k: v for k, v in (_SIGNAL_BT.get(f"{root}:{h}") or {}).items() if k != "rows"} or None for h in TRADE_PLAN.HORIZONS}}
 
+def _compute_ma_crossover_research(instrument: str, days: int = 365) -> dict[str, Any]:
+    """Fetch native Upstox 5m/15m/daily candles and replay SMA7/20/50 crossover events."""
+    root = extract_root_symbol(instrument).upper()
+    days = max(60, min(365, int(days)))
+    mcx = get_symbol_segment(root) == "MCX"
+    day_close = (23, 30) if mcx else (15, 30)
+    series: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+    for tf in ("5m", "15m", "1D"):
+        try:
+            candles = analysis_candles_robust(instrument, tf, days) or []
+            if candles:
+                series[tf] = TRADE_PLAN.Series(candles, tf, day_close)
+            else:
+                errors[tf] = "Upstox returned no candles for this timeframe and lookback"
+        except Exception as exc:
+            errors[tf] = safe_text(exc)
+    daily = series.get("1D")
+    results: dict[str, Any] = {}
+    for tf in ("5m", "15m", "1D"):
+        current = series.get(tf)
+        if current is not None:
+            results[tf] = TRADE_PLAN.ma_crossover_research(current, daily if tf != "1D" else None)
+    return {
+        "instrument": instrument, "root": root, "source": "Upstox historical candles only",
+        "lookback_calendar_days_requested": days,
+        "computed_at": now_iso(), "timeframes": results, "errors": errors,
+        "methodology": {
+            "averages": "SMA 7 versus SMA 20 and SMA 50, calculated from completed candle closes",
+            "entry": "next candle open after confirmed crossover",
+            "exit": "next candle open after the next opposite crossover of the same SMA pair",
+            "daily_filter": "for 5m/15m entries, compare crossover direction with the previous completed daily SMA7/SMA20 bias",
+            "costs": "returns are underlying percentage returns before brokerage, taxes and slippage",
+            "target_excursion_warning": "MFE target reach means price touched the excursion level before the reverse crossover; it does not prove target-before-stop execution",
+            "open_trades": "unclosed crossovers are reported separately and excluded from closed-trade win rate",
+            "split": "chronological 70%/30% session split; boundary trades are reported separately"
+        }
+    }
+
+
+async def api_ma_crossover_research(instrument: str, days: int = 365,
+                                    user: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Current Upstox-only SMA7/20/50 research for ChatGPT, MCP and CA Trader clients."""
+    root = extract_root_symbol(instrument).upper()
+    days = max(60, min(365, int(days)))
+    target_day = _latest_completed_session_date("MCX" if get_symbol_segment(root) == "MCX" else "NSE_EQ", datetime.now(IST))
+    key = f"ma-crossover-research:{root}:{days}:{target_day.isoformat()}"
+    cached = CACHE.get(key)
+    if cached is not None:
+        return cached
+    result = await asyncio.to_thread(_compute_ma_crossover_research, instrument, days)
+    CACHE.set(key, result, 3600.0)
+    return result
+
+
+@app.get("/api/signals/{instrument}/ma-crossover-research")
+async def api_ma_crossover_research_route(instrument: str, days: int = Query(365, ge=60, le=365),
+                                          user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    return await api_ma_crossover_research(instrument, days=days, user=user)
+
 # ---------------------------------------------------------------------------
 # Options APIs
 # ---------------------------------------------------------------------------
