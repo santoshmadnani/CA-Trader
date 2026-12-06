@@ -11384,11 +11384,9 @@ async def _send_alert(cfg: dict[str, Any], message: dict[str, Any], telegram_tex
 
 
 async def _dispatch_signal_alerts(symbol: str, new_plans: list[tuple[str, dict[str, Any]]]) -> None:
-    """Alert only the new plans that pass every high-conviction filter (see backend/services/alerts.py)."""
+    """Queue notifications only after the strict high-conviction and options-buying gates pass."""
     if not new_plans:
         return
-    for pid, p in new_plans:
-        _emit_new_call(symbol, pid, p)
     cfg = ALERTS.get_config(db_exec)
     if not cfg.get("enabled"):
         return
@@ -11402,8 +11400,12 @@ async def _dispatch_signal_alerts(symbol: str, new_plans: list[tuple[str, dict[s
         if not ok:
             log.info("signal alert skipped %s %s: %s", symbol, p.get("horizon"), "; ".join(reasons))
             continue
+
+        # This is the only place a new-call event is emitted. Unqualified BUY/SELL candidates
+        # remain in plan history but never appear as actionable Telegram recommendations.
+        _emit_new_call(symbol, pid, p, telegram=bool(cfg.get("telegram")))
         msg = ALERTS.build_alert(symbol, p, reasons)
-        res = await _send_alert({**cfg, "telegram": False}, msg, ALERTS.telegram_html(msg))   # Telegram is sent by the event stream
+        res = await _send_alert({**cfg, "telegram": False}, msg, ALERTS.telegram_html(msg))  # Telegram photo/text is sent by the event dispatcher
         db_exec("UPDATE signal_plans SET alerted=1 WHERE id=?", [pid])
         log.info("signal alert sent %s %s: %s", symbol, p.get("horizon"), res)
 
@@ -11521,16 +11523,37 @@ def _plan_reasons(p: dict[str, Any]) -> list[str]:
     return out[:8]
 
 
-def _emit_new_call(symbol: str, pid: str, p: dict[str, Any]) -> None:
+def _emit_new_call(symbol: str, pid: str, p: dict[str, Any], telegram: bool = True) -> None:
     cf = p.get("confidence") or {}
     edge = p.get("edge") or {}
+    track = p.get("track_record") or {}
+    weights = p.get("weights") or {}
+    factors = p.get("factors") or {}
+    weight_sum = sum(float(v or 0) for v in weights.values()) or 1.0
+    factor_names = {"trend": "Trend", "vwap": "VWAP", "momentum": "Momentum", "structure": "Structure", "ma_crossover": "SMA crossover"}
+    factor_rows = []
+    for key, value in factors.items():
+        weight = float(weights.get(key) or 0)
+        factor_rows.append({
+            "key": key,
+            "name": factor_names.get(key, key.replace("_", " ").title()),
+            "score": round(float(value or 0), 1),
+            "weight_pct": round(weight / weight_sum * 100, 1),
+            "contribution": round(float(value or 0) * weight / weight_sum, 1),
+        })
     _emit("call_new", {
-        "symbol": symbol, "side": p.get("decision"), "horizon": p.get("horizon"), "label": p.get("label"), "entry": p.get("entry"),
-        "entry_low": p.get("entry_low"), "entry_high": p.get("entry_high"), "target_1": p.get("target_1"), "target_2": p.get("target_2"),
-        "stop_loss": p.get("stop_loss"), "risk": p.get("risk"), "rr": p.get("rr_t1"), "valid_until": p.get("valid_until"),
+        "symbol": symbol, "side": p.get("decision"), "horizon": p.get("horizon"), "label": p.get("label"),
+        "entry": p.get("entry"), "entry_low": p.get("entry_low"), "entry_high": p.get("entry_high"),
+        "target_1": p.get("target_1"), "target_2": p.get("target_2"), "stop_loss": p.get("stop_loss"),
+        "risk": p.get("risk"), "rr": p.get("rr_t1"), "valid_until": p.get("valid_until"),
+        "score": p.get("score"), "gate": p.get("gate"), "factor_rows": factor_rows,
+        "higher_timeframes": p.get("higher_timeframes") or [], "inputs": p.get("inputs") or {},
+        "option": p.get("option") or None, "as_of": p.get("as_of"), "source": "Upstox candles + Upstox option chain", "market_open": True,
         "confidence_pct": cf.get("pct") if cf.get("available") else None, "confidence_n": cf.get("n"),
-        "edge": edge.get("label"), "reasons": _plan_reasons(p), "plan_id": pid, "score": p.get("score")},
-        symbol=symbol, dedupe=f"plan:{pid}:new")
+        "track_record": {k: track.get(k) for k in ("filled", "t1_hit_rate", "expectancy_r", "expectancy_r_net", "fill_rate") if track.get(k) is not None},
+        "edge": edge.get("label") if isinstance(edge, dict) else edge,
+        "reasons": _plan_reasons(p), "plan_id": pid
+    }, symbol=symbol, dedupe=f"plan:{pid}:new", telegram=telegram)
 
 
 def _plan_event_base(r: dict[str, Any], out: dict[str, Any]) -> dict[str, Any]:
@@ -11775,7 +11798,7 @@ _TG_KIND_FLAG = {"news": "notify_news", "risk": "notify_risk"}
 
 
 async def _dispatch_events_once() -> int:
-    rows = db_exec("SELECT id, ts, kind, severity, symbol, title, body FROM app_events WHERE tg='QUEUED' ORDER BY id LIMIT 25", [], "all") or []
+    rows = db_exec("SELECT id, ts, kind, severity, symbol, title, body, data_json FROM app_events WHERE tg='QUEUED' ORDER BY id LIMIT 25", [], "all") or []
     if not rows:
         return 0
     cfg = _tg_event_cfg()
@@ -11801,10 +11824,27 @@ async def _dispatch_events_once() -> int:
         while _TG_SENT_TIMES and t - _TG_SENT_TIMES[0] > 60:
             _TG_SENT_TIMES.popleft()
         if len(_TG_SENT_TIMES) >= EVENTS.MAX_PER_MINUTE:
-            break   # flood guard: the rest stay queued for the next pass
+            break
         stamp = datetime.fromisoformat(r["ts"]).astimezone(IST).strftime("%H:%M:%S")
         text = f"<b>{r['title']}</b>\n{r['body'] or ''}\n<i>{stamp} IST · CA Trader</i>"
-        okk, err = await send_telegram_msg(cfg["bot_token"], cfg["chat_id"], text, "HTML")
+        if r.get("kind") == "call_new":
+            try:
+                from backend.services.telegram_service import send_telegram_photo
+                event_data = json.loads(r.get("data_json") or "{}")
+                png = EVENTS.render_trade_summary_image(event_data)
+            except Exception as exc:
+                log.debug("trade summary image render failed: %s", safe_text(exc))
+                png = None
+            if png:
+                caption = f"<b>{r['title']}</b>\n<i>{stamp} IST · CA Trader</i>"
+                okk, err = await send_telegram_photo(cfg["bot_token"], cfg["chat_id"], png, caption, "HTML")
+                if not okk:
+                    log.warning("Telegram trade-card photo failed; sending text fallback: %s", safe_text(err))
+                    okk, err = await send_telegram_msg(cfg["bot_token"], cfg["chat_id"], text, "HTML")
+            else:
+                okk, err = await send_telegram_msg(cfg["bot_token"], cfg["chat_id"], text, "HTML")
+        else:
+            okk, err = await send_telegram_msg(cfg["bot_token"], cfg["chat_id"], text, "HTML")
         _TG_SENT_TIMES.append(t)
         db_exec("UPDATE app_events SET tg=?, tg_note=?, tg_at=? WHERE id=?", ["SENT" if okk else "FAILED", None if okk else str(err)[:200], now_iso(), r["id"]])
         sent += int(okk)
@@ -17211,22 +17251,8 @@ async def _auto_recommendation_recorder_loop() -> None:
                                     )
                                     log.info(f"[AutoReco] Saved pre-market setup for {trade_sym} (Next session 09:15)")
 
-                                    try:
-                                        tg_cfg = get_user_telegram_config(db_exec, uid)
-                                        if tg_cfg and tg_cfg.get("bot_token") and tg_cfg.get("chat_id"):
-                                            tg_msg = (
-                                                f"🌅 <b>[CA-Trader 09:15 Setup]</b>\n"
-                                                f"━━━━━━━━━━━━━━━━━━━━━\n"
-                                                f"<b>{trade_sym}</b> ({act})\n"
-                                                f"• <b>Session:</b> Next Market Session 09:15 IST\n"
-                                                f"• <b>Entry:</b> ₹{entry:,.2f} | <b>Target:</b> ₹{tgt:,.2f} | <b>SL:</b> ₹{sl:,.2f}\n"
-                                                f"• <b>AI Confidence:</b> {score:.0f}%\n"
-                                                f"━━━━━━━━━━━━━━━━━━━━━\n"
-                                                f"⚡ <i>Autonomous Swarm Sentinel</i>"
-                                            )
-                                            await send_telegram_msg(tg_cfg["bot_token"], tg_cfg["chat_id"], tg_msg)
-                                    except Exception:
-                                        pass
+                                    # This legacy recorder keeps the candidate in history only. Automatic Telegram calls
+                                    # are sent by _signal_plan_tracker_loop after the official high-conviction filters pass.
                             else:
                                 recent = db_exec(
                                     "SELECT id FROM recommendations WHERE user_id=? AND symbol=? AND recommendation=? AND created_at > datetime('now', '-5 minutes')",

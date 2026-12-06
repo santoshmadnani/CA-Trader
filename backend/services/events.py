@@ -107,23 +107,193 @@ def _side_icon(side: Any) -> str:
     return "🟢" if str(side).upper() == "BUY" else "🔴"
 
 
+def render_trade_summary_image(report: dict[str, Any]) -> bytes | None:
+    """Render a PNG from the exact trade-plan payload. Returns None if Pillow is unavailable."""
+    try:
+        from io import BytesIO
+        from PIL import Image, ImageDraw, ImageFont
+        import textwrap
+    except Exception:
+        return None
+
+    plans = report.get("plans") if isinstance(report.get("plans"), list) else None
+    plans = [p for p in (plans or [report]) if isinstance(p, dict)][:3]
+    if not plans:
+        plans = [{"available": False, "reason": "No plan data returned by Upstox."}]
+    width, card_h, gap = 1200, 620, 28
+    height = 285 + len(plans) * (card_h + gap) + 90
+    image = Image.new("RGB", (width, height), (9, 15, 25))
+    draw = ImageDraw.Draw(image)
+
+    def get_font(size: int, bold: bool = False):
+        paths = (
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+        )
+        for path in paths:
+            try:
+                return ImageFont.truetype(path, size=size)
+            except Exception:
+                pass
+        return ImageFont.load_default(size=size)
+
+    h1, h2, h3, body, small = (get_font(42, True), get_font(30, True), get_font(24, True), get_font(21), get_font(17))
+    white, muted, green, red, amber = (238, 244, 250), (160, 177, 196), (45, 210, 151), (250, 105, 112), (245, 190, 86)
+    root = str(report.get("root") or report.get("symbol") or report.get("instrument") or "MARKET").upper()
+    stamp = str(report.get("timestamp") or report.get("as_of") or "")
+    market = "LIVE MARKET" if report.get("market_open") else "LATEST COMPLETED SESSION"
+    draw.rounded_rectangle((44, 34, width - 44, 230), radius=28, fill=(20, 30, 44), outline=(51, 68, 89), width=2)
+    draw.text((76, 62), "CA TRADER  /  VERIFIED TRADE PLANS", font=h1, fill=white)
+    draw.text((78, 128), root, font=h2, fill=(116, 190, 255))
+    draw.text((78, 178), f"{market}   ·   {stamp}", font=small, fill=muted)
+
+    def wrap_draw(text: str, x: int, y: int, font, fill, max_chars: int = 92, line_gap: int = 7, max_lines: int = 3):
+        value = str(text or "—")
+        lines = textwrap.wrap(value, width=max_chars, break_long_words=True, break_on_hyphens=False) or ["—"]
+        for line in lines[:max_lines]:
+            draw.text((x, y), line, font=font, fill=fill)
+            y += font.size + line_gap
+        return y
+
+    def fmt_num(v):
+        try:
+            return f"{float(v):,.2f}"
+        except (TypeError, ValueError):
+            return "—"
+
+    y = 260
+    for index, plan in enumerate(plans, 1):
+        decision = str(plan.get("decision") or plan.get("side") or "NO_TRADE").upper()
+        active = decision in ("BUY", "SELL") and not plan.get("expired")
+        action = "BUY CALL" if decision == "BUY" else "BUY PUT" if decision == "SELL" else decision.replace("_", " ")
+        accent = green if decision == "BUY" else red if decision == "SELL" else amber
+        label = str(plan.get("label") or plan.get("horizon") or f"Plan {index}").upper()
+        draw.rounded_rectangle((44, y, width - 44, y + card_h), radius=26, fill=(19, 28, 41), outline=(50, 66, 86), width=2)
+        draw.rounded_rectangle((70, y + 25, 84, y + 83), radius=6, fill=accent)
+        draw.text((108, y + 28), f"{label}   ·   {action}", font=h2, fill=accent)
+        draw.text((108, y + 83), f"Score {sgn(plan.get('score'), 1)}   /   Gate ±{fmt_num(plan.get('gate'))}   ·   {plan.get('timeframe') or '—'}", font=body, fill=white)
+        reason = plan.get("reason")
+        if reason and not active:
+            wrap_draw(reason, 108, y + 124, body, amber, max_lines=2)
+
+        entry = f"{fmt_num(plan.get('entry_low'))} – {fmt_num(plan.get('entry_high'))}" if plan.get("entry_low") is not None else "—"
+        cells = [
+            ("UNDERLYING ENTRY", entry),
+            ("STOP-LOSS", fmt_num(plan.get("stop_loss"))),
+            ("TARGET 1", fmt_num(plan.get("target_1"))),
+            ("TARGET 2", fmt_num(plan.get("target_2"))),
+        ]
+        cx = 108
+        for lab, value in cells:
+            draw.rounded_rectangle((cx, y + 185, cx + 225, y + 270), radius=14, fill=(29, 42, 59))
+            draw.text((cx + 14, y + 198), lab, font=small, fill=muted)
+            draw.text((cx + 14, y + 231), value, font=body, fill=white)
+            cx += 244
+
+        option = plan.get("option") or {}
+        oy = y + 292
+        if option.get("symbol") and option.get("ltp") is not None:
+            opt_line = (f"OPTION  {option.get('symbol')}   ·   Expiry {option.get('expiry') or '—'}   ·   Upstox LTP {fmt_num(option.get('ltp'))}   ·   "
+                        f"Entry {fmt_num(option.get('entry_low'))}–{fmt_num(option.get('entry_high'))}   ·   "
+                        f"SL {fmt_num(option.get('stop_loss'))}   ·   T1 {fmt_num(option.get('target_1'))}   ·   T2 {fmt_num(option.get('target_2'))}")
+            wrap_draw(opt_line, 108, oy, body, white, max_chars=86, max_lines=2)
+            oy += 58
+            wrap_draw("Premium targets are delta/gamma projections; verify live premium. Theta and IV changes are excluded.", 108, oy, small, amber, max_chars=100, max_lines=1)
+            oy += 31
+        else:
+            wrap_draw("No verified Upstox option contract/premium available. Do not treat this as an executable options-buying setup.", 108, oy, body, amber, max_chars=86, max_lines=2)
+            oy += 54
+
+        factor_rows = plan.get("factor_rows") or []
+        if not factor_rows and isinstance(plan.get("factors"), dict):
+            factor_rows = [{"name": k.replace("_", " ").title(), "score": v} for k, v in plan["factors"].items()]
+        factor_line = "FACTORS  " + "  ·  ".join(
+            f"{x.get('name')}: {sgn(x.get('score'), 0)}" +
+            (f" ({fmt_num(x.get('weight_pct'))}%)" if x.get("weight_pct") is not None else "")
+            for x in factor_rows[:5]
+        )
+        wrap_draw(factor_line, 108, oy, small, muted, max_chars=110, max_lines=1)
+        oy += 32
+
+        track = plan.get("track_record") or {}
+        confidence = plan.get("confidence_pct")
+        if confidence is None:
+            confidence = (plan.get("confidence") or {}).get("pct")
+        conf_text = f"T1-before-stop estimate {fmt_num(confidence)}%" if confidence is not None else "T1-before-stop estimate unavailable"
+        n = track.get("filled") if track else plan.get("confidence_n")
+        hit = track.get("t1_hit_rate")
+        exp = track.get("expectancy_r_net")
+        if exp is None:
+            exp = track.get("expectancy_r")
+        history = f"HISTORY  {conf_text}  ·  Backtest n={n if n is not None else '—'}  ·  T1 hit {fmt_num(hit)}%  ·  Net expectancy {sgn(exp, 2)}R"
+        wrap_draw(history, 108, oy, small, white, max_chars=110, max_lines=1)
+        oy += 31
+
+        edge = plan.get("edge") or {}
+        edge_label = edge.get("label") if isinstance(edge, dict) else edge
+        htf = plan.get("higher_timeframes") or []
+        htf_text = " · ".join(str(v.get("text") or f"{v.get('timeframe', 'HTF')} bias {v.get('bias')}") for v in htf[:3] if isinstance(v, dict))
+        footer = f"EDGE  {edge_label or '—'}   ·   HTF  {htf_text or '—'}   ·   VALID UNTIL {hhmm(plan.get('valid_until'))} IST"
+        wrap_draw(footer, 108, oy, small, muted, max_chars=110, max_lines=1)
+        y += card_h + gap
+
+    draw.text((54, height - 60), "Upstox-sourced data only  ·  A signal is conditional; wait for price to enter its zone and confirm live option premium.", font=small, fill=muted)
+    output = BytesIO()
+    image.save(output, format="PNG", optimize=True)
+    return output.getvalue()
+
+
 def _fmt_call_new(d: dict[str, Any]) -> tuple[str, str]:
-    side = str(d.get("side") or "").upper()
-    sym = d.get("symbol")
-    title = f"{_side_icon(side)} NEW CALL · {side} {sym} · {d.get('label') or d.get('horizon') or ''}".strip()
+    decision = str(d.get("side") or d.get("decision") or "").upper()
+    action = "BUY CALL" if decision == "BUY" else "BUY PUT" if decision == "SELL" else decision or "TRADE"
+    icon = "🟢" if decision == "BUY" else "🔴"
+    sym = esc(d.get("symbol"))
+    title = f"{icon} {action} · {sym} · {str(d.get('label') or d.get('horizon') or '').title()}"
     lines = [
-        f"<b>Entry</b> {px(d.get('entry'))}   (zone {px(d.get('entry_low'))} – {px(d.get('entry_high'))})",
-        f"🎯 <b>Target 1</b> {px(d.get('target_1'))}   ·   Target 2 {px(d.get('target_2'))}",
-        f"🛑 <b>Stop-loss</b> {px(d.get('stop_loss'))}   (risk {px(d.get('risk'))} pts)",
+        f"<b>Underlying entry zone:</b> {px(d.get('entry_low'))} – {px(d.get('entry_high'))}",
+        f"🎯 <b>Target 1</b> {px(d.get('target_1'))}   ·   <b>Target 2</b> {px(d.get('target_2'))}",
+        f"🛑 <b>Stop-loss</b> {px(d.get('stop_loss'))}   ·   Risk {px(d.get('risk'))} points",
+        f"<b>Signal score:</b> {sgn(d.get('score'), 1)} / gate ±{px(d.get('gate'))}",
     ]
+    option = d.get("option") or {}
+    if option.get("symbol") and option.get("ltp") is not None:
+        lines.extend([
+            f"📌 <b>Option:</b> {esc(option.get('symbol'))}  ·  <b>Expiry:</b> {esc(option.get('expiry') or '—')}",
+            f"<b>Upstox option LTP:</b> {px(option.get('ltp'))}  ·  <b>Indicative premium entry:</b> {px(option.get('entry_low'))} – {px(option.get('entry_high'))}",
+            f"<b>Premium SL:</b> {px(option.get('stop_loss'))}  ·  <b>Premium T1/T2:</b> {px(option.get('target_1'))} / {px(option.get('target_2'))}",
+            "<i>Premium levels are delta/gamma projections from the quoted option LTP; verify the live premium before entry. Theta and IV changes are not included.</i>",
+        ])
+    else:
+        lines.append("⚠️ <b>No verified Upstox option contract/premium:</b> options-only entry withheld.")
     if d.get("confidence_pct") is not None:
-        lines.append(f"Chance T1 comes before the stop: <b>{d['confidence_pct']:.0f}%</b> (past n={d.get('confidence_n', '—')}) · R:R {d.get('rr', '—')}")
+        lines.append(f"Chance T1 before stop: <b>{d['confidence_pct']:.1f}%</b> (backtest n={d.get('confidence_n', '—')}) · R:R {d.get('rr', '—')}")
+    track = d.get("track_record") or {}
+    if track:
+        hit = track.get("t1_hit_rate")
+        n = track.get("filled")
+        exp = track.get("expectancy_r_net")
+        if exp is None:
+            exp = track.get("expectancy_r")
+        lines.append(f"<b>Backtest:</b> T1 hit {px(hit)}% · n={n if n is not None else '—'} · net expectancy {sgn(exp, 2)}R")
     if d.get("edge"):
-        lines.append(f"Track record: {esc(d['edge'])}")
-    for r in (d.get("reasons") or [])[:5]:
-        lines.append(f"• {esc(r)}")
-    lines.append(f"⏳ Valid until {hhmm(d.get('valid_until'))} IST. <i>Not a trade until price touches the zone.</i>")
-    lines.append("<b>What to do:</b> place a limit order inside the zone with the stop-loss attached. If price runs away without touching the zone, skip it.")
+        lines.append(f"<b>Edge grade:</b> {esc(d['edge'])}")
+    factors = d.get("factor_rows") or []
+    if factors:
+        factor_text = " · ".join(
+            f"{esc(x.get('name'))} {sgn(x.get('score'), 0)} ({px(x.get('weight_pct'))}% / {sgn(x.get('contribution'), 1)} pts)"
+            for x in factors[:5]
+        )
+        lines.append(f"<b>Factor breakdown:</b> {factor_text}")
+    htf = d.get("higher_timeframes") or []
+    if htf:
+        htf_text = " · ".join(esc(x.get("text") or x.get("label") or f"{x.get('timeframe', 'HTF')} bias {x.get('bias')}") for x in htf[:4])
+        lines.append(f"<b>Higher timeframes:</b> {htf_text}")
+    for reason in (d.get("reasons") or [])[:4]:
+        lines.append(f"• {esc(reason)}")
+    if d.get("as_of"):
+        lines.append(f"<i>Upstox candles as of {esc(d.get('as_of'))}</i>")
+    lines.append(f"⏳ Valid until {hhmm(d.get('valid_until'))} IST. <i>Not a trade until price touches the entry zone.</i>")
+    lines.append("<b>Execution:</b> wait for the option premium to confirm the projected zone. Attach the stop-loss; skip if price runs away.")
     return title, "\n".join(lines)
 
 
