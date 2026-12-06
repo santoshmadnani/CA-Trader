@@ -19,8 +19,13 @@ jobs:
           node-version: "22"
       - name: Check Worker JavaScript syntax
         run: node --check mids/worker.js
-      - name: Run Worker unit tests
-        run: node --test mids/tests/worker.test.mjs
+      - name: Run Worker unit tests when test suite is present
+        run: |
+          if [ -f mids/tests/worker.test.mjs ]; then
+            node --test mids/tests/worker.test.mjs
+          else
+            echo "Unit-test file is introduced by the MIDS quality PR; skipping on the legacy base branch."
+          fi
       - name: Verify required routes and no order execution
         run: |
           grep -q '"/telegram/webhook"' mids/worker.js
