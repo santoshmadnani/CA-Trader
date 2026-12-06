@@ -43,7 +43,7 @@ def verify_ai_auth(
 
 class UniversalQueryIn(BaseModel):
     query: str = Field(..., description="Natural language question, command, or request for CA Trader")
-    action: str | None = Field(None, description="Optional action category hint: quote, historical, options, setup, positions, funds, deployment, diagnostics, news, sql")
+    action: str | None = Field(None, description="Optional action category hint: quote, historical, options, setup, trade_plans, analysis_pack, market_session, positions, funds, deployment, diagnostics, news, sql")
     symbol: str | None = Field(None, description="Optional stock/index symbol (e.g. RELIANCE, NIFTY)")
     date: str | None = Field(None, description="Optional target trading date in YYYY-MM-DD format")
     params: dict[str, Any] | None = Field(default_factory=dict, description="Optional additional parameters")
@@ -83,7 +83,7 @@ def _build_openapi_spec():
             "/api/mcp/query": {
                 "post": {
                     "summary": "Universal CA Trader Query & Tool Dispatcher",
-                    "description": "Universal gateway for CA Trader. For trade recommendations, action=setup returns official scalp/intraday/swing plans from the same Upstox-backed signal engine used by Telegram signal alerts, including SMA 7/20/50 alignment, daily confirmation for swing, entry zone, stop, targets, validity, confidence and sample-aware backtest. Also supports quotes, history, options, positions, funds, deployment and diagnostics.",
+                    "description": "Universal gateway for CA Trader. action=setup returns official Upstox-backed scalp/intraday/swing trade plans; action=analysis_pack returns the full indicator, candlestick/chart-pattern and option-chain pack; action=market_session returns the authoritative NSE/BSE/MCX trading-day, holiday and session state. Also supports quotes, history, options, positions, funds, deployment and diagnostics.",
                     "operationId": "universalQuery",
                     "requestBody": {
                         "required": True,
@@ -325,7 +325,7 @@ def _build_openapi_spec():
                         },
                         "action": {
                             "type": "string",
-                            "description": "Optional category hint: quote, historical, options, setup (official CA Trader trade plans from the same Upstox engine used by Telegram), trade_plans, positions, funds, deployment, diagnostics, news, sql"
+                            "description": "Optional category hint: quote, historical, options, setup/trade_plans (official Upstox trade plans), analysis_pack (technical indicators/patterns/option-chain pack), market_session (exchange session and holiday state), positions, funds, deployment, diagnostics, news, sql"
                         },
                         "symbol": {
                             "type": "string",
@@ -1030,6 +1030,58 @@ async def execute_universal_query(payload: UniversalQueryIn, request: Request | 
             "timestamp": datetime.now(timezone.utc).isoformat()
         }
 
+    # 3a. Exchange session and holiday state (authoritative CA Trader calendar)
+    if action == "market_session":
+        try:
+            from app import market_session
+            segment = str(params.get("segment") or "NSE_EQ")
+            session = market_session(segment)
+            return {
+                "success": True,
+                "action_executed": "market_session",
+                "summary": f"{segment} session is {'open' if session.get('active') else 'closed'}: {session.get('reason') or session.get('session') or 'status unavailable'}.",
+                "data": session,
+                "timestamp": datetime.now(timezone.utc).isoformat()
+            }
+        except Exception as e:
+            return {
+                "success": False,
+                "action_executed": "market_session",
+                "summary": f"Market-session calendar unavailable: {str(e)}",
+                "data": {"error": str(e)},
+                "timestamp": datetime.now(timezone.utc).isoformat()
+            }
+
+    # 3b. Full technical analysis pack from Upstox candles and option chain
+    if action == "analysis_pack":
+        try:
+            from app import _analysis_pack_sync, _PACK_DAYS
+            timeframe = str(params.get("timeframe") or "1D")
+            if timeframe not in _PACK_DAYS:
+                return {
+                    "success": False,
+                    "action_executed": "analysis_pack",
+                    "summary": f"Unsupported analysis timeframe: {timeframe}",
+                    "data": {"supported_timeframes": list(_PACK_DAYS)},
+                    "timestamp": datetime.now(timezone.utc).isoformat()
+                }
+            pack = await asyncio.to_thread(_analysis_pack_sync, sym, timeframe)
+            return {
+                "success": bool(pack.get("available")),
+                "action_executed": "analysis_pack",
+                "summary": f"Technical analysis pack for {sym} on {timeframe}: {pack.get('lean_label') or 'unavailable'}; {len((pack.get('indicators') or {}).get('rows') or [])} indicator readings.",
+                "data": pack,
+                "timestamp": datetime.now(timezone.utc).isoformat()
+            }
+        except Exception as e:
+            return {
+                "success": False,
+                "action_executed": "analysis_pack",
+                "summary": f"Technical analysis pack failed for {sym}: {str(e)}",
+                "data": {"error": str(e)},
+                "timestamp": datetime.now(timezone.utc).isoformat()
+            }
+
     # 4. Live Quote
     if action == "quote":
         try:
@@ -1172,7 +1224,7 @@ async def execute_universal_query(payload: UniversalQueryIn, request: Request | 
         "success": True,
         "action_executed": "unknown",
         "summary": f"Received query: '{q_raw}'. CA Trader is online.",
-        "data": {"available_actions": ["quote", "historical", "options", "setup", "trade_plans", "positions", "funds", "deployment", "diagnostics", "news"]},
+        "data": {"available_actions": ["quote", "historical", "options", "setup", "trade_plans", "analysis_pack", "market_session", "positions", "funds", "deployment", "diagnostics", "news"]},
         "timestamp": datetime.now(timezone.utc).isoformat()
     }
 
