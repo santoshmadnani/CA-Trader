@@ -994,8 +994,13 @@ async function runLiveRecommendationScan(env) {
   const maxPerDay = 10;
   let evaluated = 0, qualified = 0, sent = 0;
   const reasons = {};
-  for (const symbol of SYMBOLS) {
-    const result = await measured(env, "live_scan_plans", () => getOfficialPlans(env, symbol), { symbol });
+  const planResults = await Promise.all(SYMBOLS.map(async symbol => ({
+    symbol,
+    result: await measured(env, "live_scan_plans", () => getOfficialPlans(env, symbol), { symbol })
+  })));
+  for (const item of planResults) {
+    const symbol = item.symbol;
+    const result = item.result;
     if (result.status !== "fulfilled") continue;
     const plans = Array.isArray(result.value?.plans) ? result.value.plans : [];
     for (const plan of plans) {
@@ -1112,6 +1117,20 @@ async function sendIndexReport(env, label) {
     const message = await buildSymbolReport(env, symbol, label);
     await sendReport(env, chatId, message, "MIDS " + symbol + " " + label);
   }
+}
+
+async function diagnosticsText(env, limit = 8) {
+  const rows = await readDiagnostics(env, limit);
+  if (!rows.length) return "No diagnostic events are currently stored.";
+  return rows.map((r, i) => {
+    const stage = humanizeField(r.stage || r.type || "Event");
+    const status = r.ok === true ? "OK" : r.ok === false ? "FAILED" : "INFO";
+    const duration = num(r.duration_ms) !== null ? " · " + numberText(r.duration_ms, 0) + " ms" : "";
+    const detail = r.error || r.reason || r.skipped || "";
+    return (i + 1) + ". <b>" + escapeHtml(stage) + "</b> · " + status +
+      (r.symbol ? " · " + escapeHtml(r.symbol) : "") + duration +
+      (detail ? "\n" + escapeHtml(String(detail).slice(0, 240)) : "");
+  }).join("\n\n");
 }
 
 function compactData(value, max = 2600) {
