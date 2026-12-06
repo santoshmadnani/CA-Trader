@@ -280,7 +280,7 @@ def _fmt_call_new(d: dict[str, Any]) -> tuple[str, str]:
     factors = d.get("factor_rows") or []
     if factors:
         factor_text = " · ".join(
-            f"{esc(x.get('name'))} {sgn(x.get('score'), 0)} ({px(x.get('weight_pct'), 0)}% / {sgn(x.get('contribution'), 1)} pts)"
+            f"{esc(x.get('name'))} {sgn(x.get('score'), 0)} ({px(x.get('weight_pct'))}% / {sgn(x.get('contribution'), 1)} pts)"
             for x in factors[:5]
         )
         lines.append(f"<b>Factor breakdown:</b> {factor_text}")
