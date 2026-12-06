@@ -355,7 +355,7 @@ async function geminiAgentDesk(env, marketData) {
       return "<b>" + escapeHtml(name) + "</b>\n" + escapeHtml(text.slice(0, 380));
     } catch (error) {
       await recordDiagnostic(env, { type: "gemini_agent", agent: name, ok: false, error: String(error?.message || error).slice(0, 300) });
-      return "<b>" + escapeHtml(name) + "</b>\nUnavailable:  + escapeHtml(String(error?.message || error).slice(0, 180));
+      return "<b>" + escapeHtml(name) + "</b>\nUnavailable: " + escapeHtml(String(error?.message || error).slice(0, 180));
     }
   }));
   return results.join("\n\n");
