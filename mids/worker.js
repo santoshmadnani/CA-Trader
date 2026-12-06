@@ -875,7 +875,8 @@ async function buildSymbolReport(env, symbol, label) {
 function midsAlertQualifies(plan) {
   const reasons = [];
   const side = String(plan?.decision || "").toUpperCase();
-  if (!["BUY", "SELL"].includes(side) || plan?.expired || plan?.available === false) {
+  if (!["BUY", "SELL"].includes(side) || plan?.expired || plan?.available === false ||
+      !["scalp", "intraday", "swing"].includes(String(plan?.horizon || "").toLowerCase())) {
     return { ok: false, reasons: ["Not a current BUY/SELL setup"] };
   }
   const option = plan.option || {};
@@ -1344,28 +1345,27 @@ export default {
       try {
         const update = await request.json();
         const updateId = update?.update_id;
-        if (env.MIDS_KV && updateId !== undefined) {
-          const key = "webhook:update:" + updateId;
-          if (await env.MIDS_KV.get(key)) return json({ ok:true, duplicate:true });
-          await env.MIDS_KV.put(key, "1", { expirationTtl: 60 * 60 * 24 * 7 });
-        }
-        ctx.waitUntil(handleTelegram(env, update).catch(async error => {
-          await recordDiagnostic(env, { type:"telegram_webhook", ok:false, error:String(error?.message || error).slice(0,500) });
-        }));
-        return json({ok:true, accepted:true});
-      } catch(e) { return json({error:e.message},500); }
+        const key = updateId === undefined ? null : "webhook:update:" + updateId;
+        if (env.MIDS_KV && key && await env.MIDS_KV.get(key) === "done") return json({ ok:true, duplicate:true });
+        await handleTelegram(env, update);
+        if (env.MIDS_KV && key) await env.MIDS_KV.put(key, "done", { expirationTtl: 60 * 60 * 24 * 7 });
+        return json({ok:true});
+      } catch(e) {
+        await recordDiagnostic(env, { type:"telegram_webhook", ok:false, error:String(e?.message || e).slice(0,500) });
+        return json({error:e.message},500);
+      }
     }
     return json({ error:"Not found" },404);
   },
   async scheduled(event, env, ctx) {
     const cron = event.cron;
-    if (cron === "*/2 3-10 * * 1-5") {
+    if (cron === "*/2 3-10 * * 2-6") {
       ctx.waitUntil(runLiveRecommendationScan(env).catch(error =>
         recordDiagnostic(env, { type:"live_scan", ok:false, error:String(error?.message || error).slice(0,500) })
       ));
       return;
     }
-    if (cron === "0 12 * * 1-5") {
+    if (cron === "0 12 * * 2-6") {
       ctx.waitUntil(runDailyLearningReview(env).catch(error =>
         recordDiagnostic(env, { type:"daily_learning", ok:false, error:String(error?.message || error).slice(0,500) })
       ));
@@ -1380,3 +1380,5 @@ export default {
     ));
   }
 };
+
+export { splitTelegramChunks, humanizeField, midsAlertQualifies, createSummaryImage };
