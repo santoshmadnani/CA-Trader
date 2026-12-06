@@ -12471,7 +12471,15 @@ def _compute_ma_crossover_research(instrument: str, days: int = 365) -> dict[str
     for tf in ("5m", "15m", "1D"):
         current = series.get(tf)
         if current is not None:
-            results[tf] = TRADE_PLAN.ma_crossover_research(current, daily if tf != "1D" else None)
+            qa = {
+                "duplicate_timestamps": max(0, len(current.t) - len(set(current.t))),
+                "invalid_ohlc": sum(1 for o, h, l, c in zip(current.o, current.h, current.l, current.c)
+                                    if h < max(o, c, l) or l > min(o, c, h)),
+                "flat_bars": sum(1 for o, h, l, c in zip(current.o, current.h, current.l, current.c)
+                                 if o == h == l == c)
+            }
+            results[tf] = {**TRADE_PLAN.ma_crossover_research(current, daily if tf != "1D" else None),
+                           "data_quality": qa}
     return {
         "instrument": instrument, "root": root, "source": "Upstox historical candles only",
         "lookback_calendar_days_requested": days,
