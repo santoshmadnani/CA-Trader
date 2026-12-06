@@ -171,6 +171,75 @@ function quoteText(q) {
     "\nTimestamp check: " + freshness(q.as_of).freshness +
     "\n<i>Timestamp age is not proof of a live exchange tick. Verify market session before acting.</i>";
 }
+async function createSummaryImage(env, symbol, data) {
+  const forecast = data?.pre_market?.forecast?.prediction || {};
+  const gaps = data?.pre_market?.gap_statistics?.gap_refill || {};
+  const up = gaps.up_gaps || {}, down = gaps.down_gaps || {};
+  const plans = Array.isArray(data?.plans) ? data.plans : [];
+  let labels = [], values = [], title = symbol + " market snapshot", axisTitle = "Model values";
+  if (num(forecast.p_up) !== null || num(forecast.p_gap_up) !== null) {
+    title = symbol + " next-session outlook";
+    axisTitle = "Probability / historical percentage";
+    const candidates = [
+      ["Higher close probability", forecast.p_up],
+      ["Gap-up probability", forecast.p_gap_up],
+      ["Up-gap refill history", up.fill_pct],
+      ["Down-gap refill history", down.fill_pct]
+    ];
+    for (const [label, value] of candidates) if (num(value) !== null) {
+      labels.push(label); values.push(num(value));
+    }
+  } else {
+    title = symbol + " official trade-plan snapshot";
+    axisTitle = "Signal score";
+    for (const plan of plans) {
+      const score = num(plan.score);
+      if (score === null) continue;
+      labels.push(humanizeField(plan.horizon || plan.label || "Plan"));
+      values.push(score);
+    }
+  }
+  if (!values.length) {
+    const metrics = data?.daily_metrics || {};
+    for (const [label, value] of [["Daily RSI (14)", metrics.rsi14], ["SMA 7", metrics.sma7], ["SMA 20", metrics.sma20]]) {
+      if (num(value) !== null) { labels.push(label); values.push(num(value)); }
+    }
+  }
+  if (!values.length) throw new Error("No verified numeric data is available to plot");
+  const chart = {
+    type: "bar",
+    data: { labels, datasets: [{ label: axisTitle, data: values, borderWidth: 1, borderRadius: 8 }] },
+    options: {
+      indexAxis: "y", responsive: false, maintainAspectRatio: false,
+      plugins: {
+        title: { display: true, text: title, color: "#f8fafc", font: { size: 25, weight: "bold" }, padding: { top: 20, bottom: 18 } },
+        legend: { display: false }
+      },
+      scales: {
+        x: { ticks: { color: "#cbd5e1" }, grid: { color: "rgba(148,163,184,0.18)" }, title: { display: true, text: axisTitle, color: "#cbd5e1" } },
+        y: { ticks: { color: "#f8fafc", font: { size: 15 } }, grid: { display: false } }
+      }
+    }
+  };
+  const response = await fetch("https://quickchart.io/chart", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      version: "4", format: "png", width: 1200, height: 675,
+      devicePixelRatio: 2, backgroundColor: "#111827", chart
+    }),
+    signal: AbortSignal.timeout(25000)
+  });
+  if (!response.ok) throw new Error("Image renderer returned HTTP " + response.status);
+  const contentType = response.headers.get("content-type") || "";
+  if (!contentType.toLowerCase().includes("image/png")) {
+    throw new Error("Image renderer did not return a PNG (" + contentType + ")");
+  }
+  const bytes = await response.arrayBuffer();
+  if (!bytes.byteLength || bytes.byteLength > 8 * 1024 * 1024) throw new Error("Summary image is empty or exceeds 8 MB");
+  await recordDiagnostic(env, { type: "image", stage: "render", ok: true, bytes: bytes.byteLength, labels: labels.length });
+  return bytes;
+}
+
 function splitTelegramChunks(text, limit = 3500) {
   const blocks = String(text).replace(/\r\n/g, "\n").split(/\n{2,}/).filter(Boolean);
   const chunks = [];
@@ -209,13 +278,16 @@ async function telegram(env, chatId, text) {
   return results[results.length - 1];
 }
 
-async function telegramPhoto(env, chatId, photoUrl, caption = "MIDS market snapshot") {
+async function telegramPhoto(env, chatId, pngBytes, caption = "MIDS market snapshot") {
   if (!env.TELEGRAM_BOT_TOKEN) throw new Error("Telegram bot token is not configured");
-  if (!photoUrl) throw new Error("Summary-image URL was not generated");
+  if (!pngBytes) throw new Error("Summary-image renderer returned no PNG bytes");
+  const form = new FormData();
+  form.append("chat_id", String(chatId));
+  form.append("caption", String(caption).slice(0, 900));
+  form.append("parse_mode", "HTML");
+  form.append("photo", new Blob([pngBytes], { type: "image/png" }), "mids-summary.png");
   const r = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendPhoto", {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ chat_id: chatId, photo: photoUrl, caption: String(caption).slice(0, 900), parse_mode: "HTML" }),
-    signal: AbortSignal.timeout(20000)
+    method: "POST", body: form, signal: AbortSignal.timeout(25000)
   });
   const d = await r.json();
   if (!r.ok || !d.ok) {
@@ -229,12 +301,12 @@ async function telegramPhoto(env, chatId, photoUrl, caption = "MIDS market snaps
 async function sendReport(env, chatId, report, caption = "MIDS market snapshot") {
   await telegram(env, chatId, report.message);
   try {
-    await telegramPhoto(env, chatId, report.imageUrl, caption);
+    await telegramPhoto(env, chatId, report.imageBytes, caption);
     report.image_sent = true;
   } catch (error) {
     report.image_sent = false;
     await recordDiagnostic(env, { type: "image", stage: "delivery", ok: false, error: String(error?.message || error).slice(0, 400) });
-    await telegram(env, chatId, "⚠️ Summary image could not be delivered in this run. The complete text report was sent; the failure has been logged.");
+    await telegram(env, chatId, "⚠️ Summary image could not be delivered. The report text was sent; image failure has been logged.");
   }
   return report;
 }
