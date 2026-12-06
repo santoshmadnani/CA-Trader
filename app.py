@@ -11521,16 +11521,37 @@ def _plan_reasons(p: dict[str, Any]) -> list[str]:
     return out[:8]
 
 
-def _emit_new_call(symbol: str, pid: str, p: dict[str, Any]) -> None:
+def _emit_new_call(symbol: str, pid: str, p: dict[str, Any], telegram: bool = True) -> None:
     cf = p.get("confidence") or {}
     edge = p.get("edge") or {}
+    track = p.get("track_record") or {}
+    weights = p.get("weights") or {}
+    factors = p.get("factors") or {}
+    weight_sum = sum(float(v or 0) for v in weights.values()) or 1.0
+    factor_names = {"trend": "Trend", "vwap": "VWAP", "momentum": "Momentum", "structure": "Structure", "ma_crossover": "SMA crossover"}
+    factor_rows = []
+    for key, value in factors.items():
+        weight = float(weights.get(key) or 0)
+        factor_rows.append({
+            "key": key,
+            "name": factor_names.get(key, key.replace("_", " ").title()),
+            "score": round(float(value or 0), 1),
+            "weight_pct": round(weight / weight_sum * 100, 1),
+            "contribution": round(float(value or 0) * weight / weight_sum, 1),
+        })
     _emit("call_new", {
-        "symbol": symbol, "side": p.get("decision"), "horizon": p.get("horizon"), "label": p.get("label"), "entry": p.get("entry"),
-        "entry_low": p.get("entry_low"), "entry_high": p.get("entry_high"), "target_1": p.get("target_1"), "target_2": p.get("target_2"),
-        "stop_loss": p.get("stop_loss"), "risk": p.get("risk"), "rr": p.get("rr_t1"), "valid_until": p.get("valid_until"),
+        "symbol": symbol, "side": p.get("decision"), "horizon": p.get("horizon"), "label": p.get("label"),
+        "entry": p.get("entry"), "entry_low": p.get("entry_low"), "entry_high": p.get("entry_high"),
+        "target_1": p.get("target_1"), "target_2": p.get("target_2"), "stop_loss": p.get("stop_loss"),
+        "risk": p.get("risk"), "rr": p.get("rr_t1"), "valid_until": p.get("valid_until"),
+        "score": p.get("score"), "gate": p.get("gate"), "factor_rows": factor_rows,
+        "higher_timeframes": p.get("higher_timeframes") or [], "inputs": p.get("inputs") or {},
+        "option": p.get("option") or None, "as_of": p.get("as_of"), "source": "Upstox candles + Upstox option chain",
         "confidence_pct": cf.get("pct") if cf.get("available") else None, "confidence_n": cf.get("n"),
-        "edge": edge.get("label"), "reasons": _plan_reasons(p), "plan_id": pid, "score": p.get("score")},
-        symbol=symbol, dedupe=f"plan:{pid}:new")
+        "track_record": {k: track.get(k) for k in ("filled", "t1_hit_rate", "expectancy_r", "expectancy_r_net", "fill_rate") if track.get(k) is not None},
+        "edge": edge.get("label") if isinstance(edge, dict) else edge,
+        "reasons": _plan_reasons(p), "plan_id": pid
+    }, symbol=symbol, dedupe=f"plan:{pid}:new", telegram=telegram)
 
 
 def _plan_event_base(r: dict[str, Any], out: dict[str, Any]) -> dict[str, Any]:
