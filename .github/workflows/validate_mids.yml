@@ -6,7 +6,7 @@ on:
       - "mids/**"
       - ".github/workflows/validate_mids.yml"
   pull_request:
-    branches: [CA-Trader-Bifurcated]
+    branches: [mids-integration]
     paths:
       - "mids/**"
 jobs:
@@ -19,8 +19,17 @@ jobs:
           node-version: "22"
       - name: Check Worker JavaScript syntax
         run: node --check mids/worker.js
-      - name: Verify required routes and no order execution
+      - name: Run Worker unit tests
+        run: node --test mids/tests/worker.test.mjs
+      - name: Verify report, image, scanner and diagnostics are present
         run: |
+          grep -q 'async function createSummaryImage' mids/worker.js
+          grep -q 'async function runLiveRecommendationScan' mids/worker.js
+          grep -q 'async function runDailyLearningReview' mids/worker.js
+          grep -q 'async function readDiagnostics' mids/worker.js
+          grep -q 'midsAlertQualifies' mids/worker.js
+          grep -q 'telegramPhoto' mids/worker.js
           grep -q '"/telegram/webhook"' mids/worker.js
-          grep -q '"/api/market/quote/"' mids/worker.js
+      - name: Prevent order execution in MIDS Worker
+        run: |
           ! grep -Eqi 'place_order|submit_order|/orders' mids/worker.js
