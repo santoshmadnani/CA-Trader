@@ -343,7 +343,7 @@ async function geminiAgentDesk(env, marketData) {
       return "<b>" + escapeHtml(name) + "</b>\n" + escapeHtml(text.slice(0, 380));
     } catch (error) {
       await recordDiagnostic(env, { type: "gemini_agent", agent: name, ok: false, error: String(error?.message || error).slice(0, 300) });
-      return "<b>" + escapeHtml(name) + "</b>\\nUnavailable: " + escapeHtml(String(error?.message || error).slice(0, 180));
+      return "<b>" + escapeHtml(name) + "</b>\nUnavailable:  + escapeHtml(String(error?.message || error).slice(0, 180));
     }
   }));
   return results.join("\n\n");
@@ -487,17 +487,17 @@ function formatPreMarketOutlook(data, symbol) {
   const morning = data?.gap_statistics?.morning_0915_1100 || {};
   const closeModel = p.close_analogue || {};
   const pUp = num(p.p_up), pGapUp = num(p.p_gap_up);
-  const bias = pUp === null ? "UNAVAILABLE" : pUp >= 57 ? "BULLISH" : pUp <= 43 ? "BEARISH" : "NEUTRAL / RANGE";
-  const gapBias = pGapUp === null ? "UNAVAILABLE" : pGapUp >= 57 ? "GAP-UP LEAN" : pGapUp <= 43 ? "GAP-DOWN LEAN" : "FLAT / UNCLEAR";
+  const bias = pUp === null ? "Unavailable" : pUp >= 57 ? "Bullish" : pUp <= 43 ? "Bearish" : "Neutral / range";
+  const gapBias = pGapUp === null ? "Unavailable" : pGapUp >= 57 ? "Gap-up lean" : pGapUp <= 43 ? "Gap-down lean" : "Flat / unclear";
   const gapSampleSide = pGapUp === null ? null : pGapUp >= 57 ? up : pGapUp <= 43 ? down : null;
   const gapMedian = num(gapSampleSide?.median_gap_pct);
   const refClose = num(p.close);
   const typicalGapSigned = gapMedian === null ? null : (pGapUp >= 57 ? gapMedian : -gapMedian);
   const estimatedOpen = refClose !== null && typicalGapSigned !== null ? refClose * (1 + typicalGapSigned / 100) : null;
-  const overallRecommendation = pUp === null ? "UNAVAILABLE — model probability missing"
-    : pUp >= 57 ? "BULLISH DAY LEAN — prefer confirmed CALL setups; avoid chasing a gap"
-    : pUp <= 43 ? "BEARISH DAY LEAN — prefer confirmed PUT setups; avoid chasing a gap"
-    : "NEUTRAL DAY LEAN — wait for opening-range and VWAP confirmation";
+  const overallRecommendation = pUp === null ? "Unavailable — model probability missing"
+    : pUp >= 57 ? "Bullish day lean — prefer confirmed CALL setups; avoid chasing a gap"
+    : pUp <= 43 ? "Bearish day lean — prefer confirmed PUT setups; avoid chasing a gap"
+    : "Neutral day lean — wait for opening-range and VWAP confirmation";
   const upFill = num(up.fill_pct), downFill = num(down.fill_pct);
   const weightedFill = pGapUp !== null && upFill !== null && downFill !== null
     ? (pGapUp * upFill + (100 - pGapUp) * downFill) / 100 : null;
@@ -518,7 +518,7 @@ function formatPreMarketOutlook(data, symbol) {
         " · 20th–80th percentile: " + money(closeModel.low_20) + "–" + money(closeModel.high_80) +
         " · nearest historical sessions n=" + (closeModel.sample_size ?? "N/A");
   const driverLines = Array.isArray(p.p_up_drivers)
-    ? p.p_up_drivers.slice(0, 3).map(x => String(x.feature || "factor") + " " + signedText(x.effect, 2)).join(" · ")
+    ? p.p_up_drivers.slice(0, 3).map(x => humanizeField(x.feature || "factor") + " " + signedText(x.effect, 2)).join(" · ")
     : "N/A";
   const gapDriverLines = Array.isArray(p.p_gap_up_drivers)
     ? p.p_gap_up_drivers.slice(0, 3).map(x => String(x.feature || "factor") + " " + signedText(x.effect, 2)).join(" · ")
@@ -557,7 +557,7 @@ function formatPreMarketOutlook(data, symbol) {
     "<b>BEST FIRST-TRADE PLAN (9:15–11:00)</b>",
     escapeHtml(openTrade),
     "Option strike, premium entry, SL and targets: set only after the opening range and live option chain are available. Pre-market quote is not a verified execution price.",
-    "<b>GLOBAL CONTEXT</b> · Yahoo Finance delayed: " + escapeHtml(globalRows.join(" · ") || "No global quotes available"),
+    "<b>Global market context</b> · Yahoo Finance delayed:  + escapeHtml(globalRows.join(" · ") || "No global quotes available"),
     "GIFT Nifty: not supplied by the connected CA Trader global-price feed; not inferred.",
     "Data: Upstox daily + 5m gap/morning history; Upstox daily/hourly + India VIX in the next-session model; S&P 500 return and global context use delayed Yahoo Finance.",
     "Session state: " + escapeHtml(session.reason || session.session || "closed") + ". Trading forecast is for the next verified session."
@@ -640,7 +640,7 @@ function planReportBlock(plan, preMarketBias = null) {
     ? "SMA7/20/50 (" + (tfMa.timeframe || tf) + "): " + [tfMa.sma7, tfMa.sma20, tfMa.sma50].map(x => x === null || x === undefined ? "N/A" : numberText(x)).join("/") +
       " · " + (tfMa.alignment || "mixed")
     : "Timeframe SMA crossover: unavailable";
-  const basis = planBasis(plan).slice(0, 145);
+  const basis = planBasis(plan).slice(0, 220);
   const edgeLabel = plan?.edge?.grade || "UNPROVEN";
   return [
     "<b>" + escapeHtml(horizon) + " · " + escapeHtml(tf) + "</b>",
@@ -655,7 +655,7 @@ function planReportBlock(plan, preMarketBias = null) {
     escapeHtml(backtestLine),
     "Edge: " + escapeHtml(edgeLabel),
     "Basis: " + escapeHtml(basis)
-  ].join("\n");
+  ].join("\n\n");
 }
 function formatTechnicalPack(pack) {
   if (!pack || pack.available === false) return "Technical indicator pack unavailable from the connected analysis source.";
@@ -752,8 +752,8 @@ async function buildSymbolReport(env, symbol, label) {
   const preMarketData = preMarketResult.value || null;
   const globalData = globalResult.value || null;
   const optionData = optionResult.value || null;
-  const rawPreMarketBias = preMarketData?.forecast?.prediction?.bias || null;
-  const preMarketBias = preMarketMode ? (rawPreMarketBias || "UNAVAILABLE") : null;
+  const pUp = num(preMarketData?.forecast?.prediction?.p_up);
+  const preMarketBias = preMarketMode ? (pUp !== null && pUp >= 57 ? "UP" : pUp !== null && pUp <= 43 ? "DOWN" : "NEUTRAL") : null;
   const preMarketBlock = preMarketMode
     ? (preMarketData ? formatPreMarketOutlook(preMarketData, s) :
       "<b>Pre-market forecast</b>\nUnavailable: " + escapeHtml(preMarketResult.reason?.message || "source unavailable") + ". No opening gap or closing level has been guessed.")
@@ -1371,7 +1371,10 @@ export default {
       ));
       return;
     }
-    const label = cron === "0 2,3 * * 1-5" ? "Scheduled market outlook" : "Scheduled MIDS report";
+    const scheduledDate = event.scheduledTime ? new Date(Number(event.scheduledTime)) : new Date();
+    const scheduledClock = new Intl.DateTimeFormat("en-GB", { timeZone: IST, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(scheduledDate);
+    const label = scheduledClock === "07:30" ? "7:30 AM IST pre-market" :
+      scheduledClock === "08:30" ? "8:30 AM IST market outlook" : "Scheduled MIDS report";
     ctx.waitUntil(sendIndexReport(env, label).catch(error =>
       recordDiagnostic(env, { type:"scheduled_report", ok:false, error:String(error?.message || error).slice(0,500) })
     ));
