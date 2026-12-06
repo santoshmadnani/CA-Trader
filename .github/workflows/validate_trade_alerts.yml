@@ -30,7 +30,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install validation dependencies
-        run: python -m pip install --upgrade pip Pillow>=10.4,<12 beautifulsoup4
+        run: python -m pip install --upgrade pip 'Pillow>=10.4,<12' beautifulsoup4
 
       - name: Compile changed backend modules
         run: |
