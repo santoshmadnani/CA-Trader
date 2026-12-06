@@ -463,11 +463,26 @@ function planReportBlock(plan, preMarketBias = null) {
     "Basis: " + escapeHtml(basis)
   ].join("\n");
 }
+function isRegularNseSessionTime(date = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: IST, weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+  }).formatToParts(date);
+  const get = type => parts.find(p => p.type === type)?.value;
+  const weekday = get("weekday");
+  const hour = Number(get("hour")), minute = Number(get("minute"));
+  const mins = hour * 60 + minute;
+  return ["Mon", "Tue", "Wed", "Thu", "Fri"].includes(weekday) && mins >= 9 * 60 + 15 && mins < 15 * 60 + 30;
+}
+
 async function buildSymbolReport(env, symbol, label) {
   const s = String(symbol || "").toUpperCase();
   const sessionResult = await Promise.resolve().then(() => getMarketSession(env, "NSE_EQ"));
   const sessionData = sessionResult.status === "fulfilled" ? sessionResult.value : null;
-  const preMarketMode = sessionData ? !sessionData.active : false;
+  // The exchange session API's active flag may represent a broader exchange/API state.
+  // For this report, only the regular NSE cash session is considered live. Before 09:15,
+  // after 15:30, on weekends, or when the calendar lookup fails, request the next-session
+  // forecast instead of suppressing it and falling back to live-plan NO_TRADE messages.
+  const preMarketMode = !sessionData?.active || !isRegularNseSessionTime();
   const [quoteResult, planResult, historyResult, newsResult, preMarketResult] = await Promise.allSettled([
     getQuote(env, s),
     getOfficialPlans(env, s),
