@@ -51,7 +51,7 @@ function humanizeField(value) {
   const special = {
     "us ret": "US market return", "sma": "SMA", "rsi": "RSI", "vwap": "VWAP",
     "oi": "Open interest", "pcr": "Put-call ratio", "iv": "Implied volatility",
-    "adx": "ADX", "macd": "MACD"
+    "adx": "ADX", "macd": "MACD", "ma crossover": "MA crossover"
   };
   const key = raw.toLowerCase();
   if (special[key]) return special[key];
@@ -245,9 +245,21 @@ function splitTelegramChunks(text, limit = 3500) {
   const chunks = [];
   let current = "";
   for (const block of blocks) {
-    const parts = block.length <= limit ? [block] : block.split("\n");
+    const parts = [];
+    for (const line of block.split("\n")) {
+      if (line.length <= limit) { parts.push(line); continue; }
+      let segment = "";
+      for (const token of line.split(/(\s+)/)) {
+        if (!token) continue;
+        if (segment.length + token.length > limit && segment) {
+          parts.push(segment);
+          segment = token.trimStart();
+        } else segment += token;
+      }
+      if (segment) parts.push(segment);
+    }
     for (const part of parts) {
-      if (part.length > limit) throw new Error("A single Telegram report line exceeds the safe message length.");
+      if (part.length > limit) throw new Error("A Telegram token or URL exceeds the safe message length.");
       const candidate = current ? current + "\n\n" + part : part;
       if (candidate.length > limit && current) { chunks.push(current); current = part; }
       else current = candidate;
