@@ -37,7 +37,8 @@ The scanner evaluates NIFTY, BANKNIFTY and SENSEX. It is options-buying-only and
 - `/options NIFTY` — option-chain summary
 - `/setup NIFTY` — official scalp/intraday/swing plan report
 - `/analysis NIFTY` — full market report with an automatically generated PNG summary card
-- `/selftest NIFTY` — runs the same data, report, chart-render and Telegram-delivery path and confirms whether the image arrived
+- `/selftest NIFTY`
+- A scheduled post-close canary checks the complete report structure, chunk limits, PNG render and real Telegram delivery, then sends a short PASS/FAIL status and records diagnostics — runs the same data, report, chart-render and Telegram-delivery path and confirms whether the image arrived
 - `/diagnostics` — recent pipeline stage logs and errors
 - `/learning` — latest daily Gemini research review
 - `/news NIFTY` — latest relevant news
