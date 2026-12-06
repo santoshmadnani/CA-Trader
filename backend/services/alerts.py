@@ -126,12 +126,24 @@ def check(*, side: str, horizon: str, score: float, gate: float, htf_all: bool, 
 
 
 def qualifies(plan: dict[str, Any], cfg: dict[str, Any]) -> tuple[bool, list[str]]:
-    """Return (passes, reasons) for a live plan. Reasons describe what passed, or the first thing that failed."""
+    """Return (passes, reasons) for a live options-buying plan."""
     side = plan.get("decision")
     if side not in ("BUY", "SELL") or plan.get("expired") or not plan.get("available", True):
         return False, ["not a live BUY/SELL plan"]
+
+    # This account's alert workflow is options-buying only. Never dispatch an underlying-only
+    # signal or derive an option premium from a stale/missing quote.
+    option = plan.get("option") or {}
+    try:
+        option_ltp = float(option.get("ltp") or 0)
+        premium_levels = [float(option.get(k) or 0) for k in ("entry_low", "entry_high", "stop_loss", "target_1", "target_2")]
+    except (TypeError, ValueError):
+        option_ltp, premium_levels = 0.0, []
+    if not option.get("symbol") or option_ltp <= 0 or len(premium_levels) != 5 or any(v <= 0 for v in premium_levels):
+        return False, ["no verified Upstox option contract and premium levels; options-only alert withheld"]
+
     edge = plan.get("edge") or {}
-    if edge.get("grade") in ("FAILING", "NEGATIVE"):   # automatic demotion: a horizon that is losing money stops alerting
+    if edge.get("grade") in ("FAILING", "NEGATIVE"):
         return False, [f"horizon graded {edge['grade']}: {edge.get('why', '')}".strip()]
     want = 1 if side == "BUY" else -1
     htf = plan.get("higher_timeframes") or []
