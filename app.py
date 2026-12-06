@@ -17251,22 +17251,8 @@ async def _auto_recommendation_recorder_loop() -> None:
                                     )
                                     log.info(f"[AutoReco] Saved pre-market setup for {trade_sym} (Next session 09:15)")
 
-                                    try:
-                                        tg_cfg = get_user_telegram_config(db_exec, uid)
-                                        if tg_cfg and tg_cfg.get("bot_token") and tg_cfg.get("chat_id"):
-                                            tg_msg = (
-                                                f"🌅 <b>[CA-Trader 09:15 Setup]</b>\n"
-                                                f"━━━━━━━━━━━━━━━━━━━━━\n"
-                                                f"<b>{trade_sym}</b> ({act})\n"
-                                                f"• <b>Session:</b> Next Market Session 09:15 IST\n"
-                                                f"• <b>Entry:</b> ₹{entry:,.2f} | <b>Target:</b> ₹{tgt:,.2f} | <b>SL:</b> ₹{sl:,.2f}\n"
-                                                f"• <b>AI Confidence:</b> {score:.0f}%\n"
-                                                f"━━━━━━━━━━━━━━━━━━━━━\n"
-                                                f"⚡ <i>Autonomous Swarm Sentinel</i>"
-                                            )
-                                            await send_telegram_msg(tg_cfg["bot_token"], tg_cfg["chat_id"], tg_msg)
-                                    except Exception:
-                                        pass
+                                    # This legacy recorder keeps the candidate in history only. Automatic Telegram calls
+                                    # are sent by _signal_plan_tracker_loop after the official high-conviction filters pass.
                             else:
                                 recent = db_exec(
                                     "SELECT id FROM recommendations WHERE user_id=? AND symbol=? AND recommendation=? AND created_at > datetime('now', '-5 minutes')",
