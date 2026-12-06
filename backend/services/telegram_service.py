@@ -136,7 +136,7 @@ def _sync_edit_telegram(
     reply_markup: Optional[Dict[str, Any]] = None
 ) -> Tuple[bool, str]:
     """Edit an existing Telegram message in-place."""
-    clean_token = str(bot_token).strip().strip('"\'')
+    clean_token = str(bot_token).strip().strip("\"'")
     url = f"https://api.telegram.org/bot{clean_token}/editMessageText"
     payload: Dict[str, Any] = {
         "chat_id": str(chat_id).strip(),
@@ -185,14 +185,14 @@ def _sync_send_telegram_photo(
     """Send a generated PNG summary to Telegram using sendPhoto."""
     if not bot_token or not chat_id or not image_bytes:
         return False, "Bot token, chat ID, and image are required."
-    clean_token = str(bot_token).strip().strip('"\\'')
+    clean_token = str(bot_token).strip().strip("\"'")
     if "api.telegram.org/bot" in clean_token:
         clean_token = clean_token.split("api.telegram.org/bot")[-1].split("/")[0].strip()
     if clean_token.lower().startswith("bot") and ":" in clean_token:
         clean_token = clean_token[3:].strip()
     if "****" in clean_token or "•" in clean_token or ":" not in clean_token:
         return False, "Invalid or incomplete Telegram Bot Token."
-    clean_chat_id = str(chat_id).strip().strip('"\\'')
+    clean_chat_id = str(chat_id).strip().strip("\"'")
     url = f"https://api.telegram.org/bot{clean_token}/sendPhoto"
     try:
         response = _HTTP.post(
@@ -641,7 +641,7 @@ def format_news_digest(news_items: list) -> str:
 
 def _sync_fetch_telegram_updates(bot_token: str, offset: int = 0, timeout: int = 10) -> list:
     """Synchronously fetch updates from Telegram getUpdates API."""
-    clean_token = str(bot_token).strip().strip('"\'')
+    clean_token = str(bot_token).strip().strip("\"'")
     if ":" not in clean_token or "****" in clean_token:
         return []
     url = f"https://api.telegram.org/bot{clean_token}/getUpdates"
