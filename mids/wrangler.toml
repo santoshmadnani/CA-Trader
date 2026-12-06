@@ -4,7 +4,7 @@ compatibility_date = "2026-12-03"
 
 [triggers]
 # 07:30 and 08:30 IST reports; 2-minute in-session scans; 17:30 IST daily research review.
-crons = ["0 2,3 * * 1-5", "*/2 3-10 * * 1-5", "0 12 * * 1-5"]
+crons = ["0 2,3 * * 2-6", "*/2 3-10 * * 2-6", "0 12 * * 2-6"]
 
 [[kv_namespaces]]
 binding = "MIDS_KV"
