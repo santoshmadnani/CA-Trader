@@ -1120,6 +1120,7 @@ async function runAutomatedCanary(env) {
 async function runDailyLearningReview(env) {
   const started = Date.now();
   if (!env.MIDS_KV) return;
+  await runAutomatedCanary(env);
   if (!env.GEMINI_API_KEY) {
     await recordDiagnostic(env, { type: "daily_learning", ok: false, reason: "Gemini API key not configured" });
     return;
@@ -1129,7 +1130,6 @@ async function runDailyLearningReview(env) {
     await recordDiagnostic(env, { type: "daily_learning", ok: true, skipped: "Holiday or weekend" });
     return;
   }
-  await runAutomatedCanary(env);
   const symbols = SYMBOLS;
   const datasets = await Promise.all(symbols.map(async symbol => {
     const [history, backtest] = await Promise.all([
