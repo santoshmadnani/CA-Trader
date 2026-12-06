@@ -46,7 +46,7 @@ def _sync_send_telegram(
         return False, "Bot token, chat ID, and text are required."
     
     # Sanitize token
-    clean_token = str(bot_token).strip().strip('"\'')
+    clean_token = str(bot_token).strip().strip("\"'")
     if "api.telegram.org/bot" in clean_token:
         clean_token = clean_token.split("api.telegram.org/bot")[-1].split("/")[0].strip()
     if clean_token.lower().startswith("bot") and ":" in clean_token:
@@ -57,7 +57,7 @@ def _sync_send_telegram(
     if ":" not in clean_token:
         return False, "Invalid Bot Token format. Tokens from @BotFather look like '7123456789:AAFx9z-kOpq...'"
         
-    clean_chat_id = str(chat_id).strip().strip('"\'')
+    clean_chat_id = str(chat_id).strip().strip("\"'")
 
     # --------------------------------------------------------------------------
     # Telegram Reviewer Agent Gate: Anti-Spam Deduplication & Fact-Checker Guard
