@@ -55,6 +55,7 @@ INSTRUCTIONS = (
     "Official plans include scalp 1m, intraday 5m and swing 15m horizons, entry zone, stop, T1/T2, validity, measured backtest record, "
     "forward record and edge grade when available. SMA 7/20/50 is now a scored factor; swing BUY/SELL additionally requires 15m SMA7/SMA20 "
     "to agree with the previous completed daily SMA7/SMA20. SMA50 is supporting confluence, not a mandatory gate. "
+    "Use get_ma_crossover_research for the separate Upstox-only 365-day SMA crossover study (5m/15m/daily), including raw and daily-filtered results, train/holdout, MFE/MAE and target-excursion checks. This is not the same as the official plan backtest. "
     "The MA crossover research is preliminary until enough Upstox history and out-of-sample trades are available: never present its "
     "small uploaded-file sample as a validated accuracy. Always state unavailable data as unavailable. "
     "Symbols are NSE/BSE/MCX symbols such as RELIANCE, TCS, NIFTY, BANKNIFTY (use search_instruments when unsure). "
@@ -183,6 +184,14 @@ TOOLS: list[dict[str, Any]] = [
         "name": "get_trade_plans",
         "description": "Official trade plans for a symbol from the same Upstox engine used by CA Trader's signal/Telegram event pipeline: scalp (1m), intraday (5m) and swing (15m), each with BUY/SELL/NO_TRADE, SMA 7/20/50 values, current crossover events, previous completed daily SMA7/SMA20 confirmation for swing, entry zone, stop, T1/T2, validity, measured confidence with sample size and 95% interval, backtest/forward track record and edge grade. If the current SMA filter blocks a setup, return NO_TRADE with the reason; do not bypass it.",
         "inputSchema": _schema({"symbol": SYMBOL}, ["symbol"]),
+    },
+    {
+        "name": "get_ma_crossover_research",
+        "description": "Upstox-only SMA7/20/50 crossover backtest over up to 365 calendar days for 5m, 15m and daily candles. Reports raw and previous-completed-daily-SMA7/SMA20-filtered trades, chronological train/holdout results, win rate, average/median return, profit factor, MFE/MAE, excursion target reach rates, and open positions. MFE reach is not target-before-stop accuracy; returns are before costs.",
+        "inputSchema": _schema({
+            "symbol": SYMBOL,
+            "days": {"type": "integer", "minimum": 60, "maximum": 365, "default": 365}
+        }, ["symbol"]),
     },
     {
         "name": "get_plan_history",
@@ -356,6 +365,11 @@ def register_mcp(app: FastAPI, core: ModuleType) -> None:
     async def t_plans(args, user):
         return await core.api_signals(_sym(args), user=user)
 
+    async def t_ma_crossover_research(args, user):
+        return await core.api_ma_crossover_research(
+            _sym(args), days=_int(args, "days", 365, 60, 365), user=user
+        )
+
     async def t_plan_history(args, user):
         hz = str(args.get("horizon") or "").strip().lower() or None
         if hz is not None and hz not in ("scalp", "intraday", "swing"):
@@ -467,6 +481,7 @@ def register_mcp(app: FastAPI, core: ModuleType) -> None:
         "get_recommendation": t_reco,
         "get_model_signal": t_model,
         "get_trade_plans": t_plans,
+        "get_ma_crossover_research": t_ma_crossover_research,
         "get_plan_history": t_plan_history,
         "get_model_health": t_model_health,
         "get_analysis_pack": t_pack,
@@ -879,7 +894,7 @@ def register_mcp(app: FastAPI, core: ModuleType) -> None:
     CHATGPT_READ_ONLY_TOOLS = {
         "search_instruments", "get_quotes", "get_candles", "get_recommendation",
         "get_market_movers", "get_market_session", "get_option_chain", "get_market_depth",
-        "get_news", "get_model_signal", "get_trade_plans", "get_plan_history",
+        "get_news", "get_model_signal", "get_trade_plans", "get_ma_crossover_research", "get_plan_history",
         "get_model_health", "get_analysis_pack", "get_global_prices", "get_events",
         "get_agents", "agent_chat", "get_watchlists", "get_positions", "get_holdings",
         "get_portfolio_snapshot", "get_context_log",
