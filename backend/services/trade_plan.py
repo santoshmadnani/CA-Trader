@@ -889,7 +889,7 @@ def ma_crossover_research(series: Series, daily: Series | None = None) -> dict[s
                 **(_research_stats(filtered_closed) if filter_available else _research_stats([])),
                 "open_positions": len(open_filtered) if filter_available else 0,
                 "open_position_details": open_filtered[:5] if filter_available else [],
-                **split_stats(filtered_closed) if filter_available else {}
+                **(split_stats(filtered_closed) if filter_available else {})
             },
             "signals_observed": len(events),
             "signals_excluded_by_daily_filter": max(0, len(events) - len([e for e in events if daily is not None and e["daily_bias"] == e["direction"]])) if filter_available else None
