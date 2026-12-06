@@ -46,7 +46,7 @@ async function measured(env, name, task, context = {}) {
 }
 
 function humanizeField(value) {
-  const raw = String(value ?? "").replace(/_/g, " ").replace(/\\s+/g, " ").trim();
+  const raw = String(value ?? "").replace(/_/g, " ").replace(/\s+/g, " ").trim();
   if (!raw) return "Unavailable";
   const special = {
     "us ret": "US market return", "sma": "SMA", "rsi": "RSI", "vwap": "VWAP",
@@ -55,10 +55,10 @@ function humanizeField(value) {
   };
   const key = raw.toLowerCase();
   if (special[key]) return special[key];
-  return raw.replace(/\\b\\w/g, ch => ch.toUpperCase())
-    .replace(/\\bUs\\b/g, "US").replace(/\\bSma\\b/g, "SMA").replace(/\\bRsi\\b/g, "RSI")
-    .replace(/\\bVwap\\b/g, "VWAP").replace(/\\bOi\\b/g, "OI").replace(/\\bPcr\\b/g, "PCR")
-    .replace(/\\bIv\\b/g, "IV").replace(/\\bAdx\\b/g, "ADX").replace(/\\bMacd\\b/g, "MACD");
+  return raw.replace(/\b\w/g, ch => ch.toUpperCase())
+    .replace(/\bUs\b/g, "US").replace(/\bSma\b/g, "SMA").replace(/\bRsi\b/g, "RSI")
+    .replace(/\bVwap\b/g, "VWAP").replace(/\bOi\b/g, "OI").replace(/\bPcr\b/g, "PCR")
+    .replace(/\bIv\b/g, "IV").replace(/\bAdx\b/g, "ADX").replace(/\bMacd\b/g, "MACD");
 }
 
 function dateTimeIST(value) {
@@ -172,14 +172,14 @@ function quoteText(q) {
     "\n<i>Timestamp age is not proof of a live exchange tick. Verify market session before acting.</i>";
 }
 function splitTelegramChunks(text, limit = 3500) {
-  const blocks = String(text).replace(/\\r\\n/g, "\\n").split(/\\n{2,}/).filter(Boolean);
+  const blocks = String(text).replace(/\r\n/g, "\n").split(/\n{2,}/).filter(Boolean);
   const chunks = [];
   let current = "";
   for (const block of blocks) {
-    const parts = block.length <= limit ? [block] : block.split("\\n");
+    const parts = block.length <= limit ? [block] : block.split("\n");
     for (const part of parts) {
       if (part.length > limit) throw new Error("A single Telegram report line exceeds the safe message length.");
-      const candidate = current ? current + "\\n\\n" + part : part;
+      const candidate = current ? current + "\n\n" + part : part;
       if (candidate.length > limit && current) { chunks.push(current); current = part; }
       else current = candidate;
     }
@@ -249,7 +249,7 @@ async function geminiSummary(env, prompt, maxOutputTokens = 320) {
     signal: AbortSignal.timeout(25000) });
   const d = await r.json();
   if (!r.ok) throw new Error("Gemini HTTP " + r.status + ": " + JSON.stringify(d).slice(0, 250));
-  return d.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("\\n") || "No AI summary returned.";
+  return d.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("\n") || "No AI summary returned.";
 }
 
 async function geminiAgentDesk(env, marketData) {
@@ -266,15 +266,15 @@ async function geminiAgentDesk(env, marketData) {
       const text = await geminiSummary(env,
         "You are the " + name + ". " + task +
         " Use only the JSON evidence. Do not invent prices, catalysts, option Greeks, levels or statistics. " +
-        "Return two concise sentences: one finding and one limitation or confirmation. Do not issue a trade instruction.\\n" + evidence,
+        "Return two concise sentences: one finding and one limitation or confirmation. Do not issue a trade instruction.\n" + evidence,
         130);
-      return "<b>" + escapeHtml(name) + "</b>\\n" + escapeHtml(text.slice(0, 380));
+      return "<b>" + escapeHtml(name) + "</b>\n" + escapeHtml(text.slice(0, 380));
     } catch (error) {
       await recordDiagnostic(env, { type: "gemini_agent", agent: name, ok: false, error: String(error?.message || error).slice(0, 300) });
       return "<b>" + escapeHtml(name) + "</b>\\nUnavailable: " + escapeHtml(String(error?.message || error).slice(0, 180));
     }
   }));
-  return results.join("\\n\\n");
+  return results.join("\n\n");
 }
 
 async function getRecommendationHistory(env, symbol, limit = 8) {
