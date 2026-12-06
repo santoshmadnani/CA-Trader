@@ -1,6 +1,6 @@
 import unittest
 
-from backend.services import alerts, events
+from backend.services import alerts, events, telegram_service
 
 
 def qualifying_plan():
@@ -75,6 +75,17 @@ class TradeAlertTests(unittest.TestCase):
         self.assertIn("142.50", body)
         self.assertIn("72.0", body)
         self.assertIn("Factor breakdown", body)
+
+    def test_legacy_watchlist_card_never_invents_prices_or_option_levels(self):
+        message, _ = telegram_service.format_consolidated_watchlist_recommendation(
+            lambda sql, params, fetch: [],
+            lambda symbol: {},
+            user_id=1,
+        )
+        self.assertIn("unavailable from Upstox", message)
+        self.assertIn("no fallback price used", message)
+        self.assertNotIn("BANKNIFTY 51240", message)
+        self.assertNotIn("Indicative premium entry", message)
 
     def test_summary_renderer_returns_png(self):
         data = {
