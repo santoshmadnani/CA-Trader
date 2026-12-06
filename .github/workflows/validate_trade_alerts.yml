@@ -1,0 +1,43 @@
+name: Validate High-Conviction Trade Alerts
+
+on:
+  pull_request:
+    branches:
+      - CA-Trader-Bifurcated
+    paths:
+      - "app.py"
+      - "backend/services/**"
+      - "backend/routers/ai_connector.py"
+      - "requirements.txt"
+      - "tests/test_trade_alerts.py"
+      - ".github/workflows/validate_trade_alerts.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install validation dependencies
+        run: python -m pip install --upgrade pip Pillow>=10.4,<12 beautifulsoup4
+
+      - name: Compile changed backend modules
+        run: |
+          python -m py_compile app.py backend/services/alerts.py backend/services/events.py backend/services/telegram_service.py backend/routers/ai_connector.py
+
+      - name: Run trade-alert unit tests
+        run: python -m unittest discover -s tests -p "test_trade_alerts.py" -v
+
+      - name: Run project integrity validator
+        run: python scripts/validate_integrity.py
