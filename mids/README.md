@@ -33,7 +33,7 @@ The live levels bulletin and high-conviction scanner evaluate NIFTY, BANKNIFTY a
 
 - `/start`, `/help` — usage instructions
 - `/status` — Worker configuration and feature status (presence only; never exposes secret values)
-- `/quote NIFTY` — formatted index quote\n- `/levels NIFTY` — concise spot, daily support/resistance, SMA/RSI and official plan levels only
+- `/quote NIFTY` — formatted index quote\n- `/levels NIFTY` — concise spot, daily pivots, 15m/1H confirmed swing levels, range-compression/pattern context, six-timeframe SMA confluence, conditional triggers and invalidation levels
 - `/options NIFTY` — option-chain summary
 - `/setup NIFTY` — official scalp/intraday/swing plan report
 - `/analysis NIFTY` — full market report with an automatically generated PNG summary card
@@ -58,7 +58,7 @@ When the CA Trader exchange calendar says the session is closed, `/analysis` inc
 - Four independent Gemini reviewer roles: trend/price action, momentum/volatility, derivatives, and macro/events; plus a chief-strategist summary.
 - Data-quality notes that distinguish missing inputs from neutral signals.
 
-During regular market hours the report requests the 5-minute technical pack and current option chain as well as the official plans. It does not manufacture option premiums or strike levels. The image is a PNG chart rendered from the same verified report data and uploaded as a file to Telegram; if the image service is unavailable, the text remains available and the failure is logged.
+During regular market hours the report requests the 5-minute technical pack and current option chain as well as the official plans. The full report includes a separate live decision summary with 15m/1H structure, swing triggers, invalidation levels and six-timeframe crossover votes. Quote freshness is labelled in human-readable terms and explicitly does not claim that a recent timestamp proves a live tick. It does not manufacture option premiums or strike levels. The image is a PNG chart rendered from the same verified report data and uploaded as a file to Telegram; if the image service is unavailable, the text remains available and the failure is logged.
 
 ### High-conviction live alerts
 
