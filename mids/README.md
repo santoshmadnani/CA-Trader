@@ -24,16 +24,16 @@ The production Worker binds `MIDS_KV`:
 Cloudflare cron weekdays use 1=Sunday and 2–6=Monday–Friday.
 
 - `0 2,3 * * 2-6`: scheduled reports at 07:30 and 08:30 IST.
-- `*/2 3-10 * * 2-6`: scan for new high-conviction setups every two minutes; an in-code NSE session gate restricts the scanner to 09:15–15:30 IST on active exchange days.
+- `*/15 4-10 * * 2-6`: send a compact live levels bulletin for NIFTY, BANKNIFTY and SENSEX every 15 minutes; an in-code NSE session gate restricts delivery to 09:15–15:30 IST on active exchange days.\n- `*/2 3-10 * * 2-6`: scan for new high-conviction setups every two minutes; an in-code NSE session gate restricts the scanner to 09:15–15:30 IST on active exchange days.
 - `0 12 * * 2-6`: daily Gemini research review at 17:30 IST, after the regular session.
 
-The scanner evaluates NIFTY, BANKNIFTY and SENSEX. It is options-buying-only and will not alert on an underlying-only recommendation. Duplicate active plans are suppressed and the Worker applies a maximum of 10 new alerts per day.
+The live levels bulletin and high-conviction scanner evaluate NIFTY, BANKNIFTY and SENSEX. The levels bulletin is informational and does not depend on a setup passing the high-conviction alert filters. It is options-buying-only and will not alert on an underlying-only recommendation. Duplicate active plans are suppressed and the Worker applies a maximum of 10 new alerts per day.
 
 ## Telegram commands
 
 - `/start`, `/help` — usage instructions
 - `/status` — Worker configuration and feature status (presence only; never exposes secret values)
-- `/quote NIFTY` — formatted index quote
+- `/quote NIFTY` — formatted index quote\n- `/levels NIFTY` — concise spot, daily support/resistance, SMA/RSI and official plan levels only
 - `/options NIFTY` — option-chain summary
 - `/setup NIFTY` — official scalp/intraday/swing plan report
 - `/analysis NIFTY` — full market report with an automatically generated PNG summary card
