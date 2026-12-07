@@ -277,6 +277,17 @@ async function createSummaryImage(env, symbol, data) {
   return bytes.buffer;
 }
 
+function crossoverConsensus(report) {
+  const votes={Bullish:0,Bearish:0,Mixed:0,Unavailable:0},by_timeframe={};
+  for(const tf of ["3m","5m","10m","15m","30m","1H"]){
+    const study=report?.studies?.[tf],pairs=study?.pairs||[];
+    const a=pairs[0]?.alignment,b=pairs[1]?.alignment;
+    const bias=study?.candles>=50&&a&&b&&a===b?a:"Mixed";
+    by_timeframe[tf]=bias;
+    votes[bias==="Bullish"?"Bullish":bias==="Bearish"?"Bearish":bias==="Mixed"?"Mixed":"Unavailable"]++;
+  }
+  return {votes,by_timeframe};
+}
 function formatCrossoverStudies(report) {
   if(!report)return "Historical crossover study unavailable.";
   const rows=[];
@@ -285,7 +296,8 @@ function formatCrossoverStudies(report) {
     if(!study||study.candles<55){rows.push("<b>"+tf+"</b>: Insufficient history ("+(study?.candles||0)+" completed candles).");continue;}
     const parts=(study.pairs||[]).map(p=>{
       const latest=p.latest_cross? p.latest_cross.direction+" at "+dateTimeIST(p.latest_cross.timestamp)+" · entry "+money(p.latest_cross.entry):"No crossover in retained history";
-      const hist=p.outcomes_10_bars? "10-bar study: "+p.outcomes_10_bars.win_rate_pct+"% positive (n="+p.outcomes_10_bars.sample+"), median return "+signedText(p.outcomes_10_bars.median_return_pct,2)+"%, MFE "+numberText(p.outcomes_10_bars.median_mfe_points)+" pts, MAE "+numberText(p.outcomes_10_bars.median_mae_points)+" pts":"Historical outcome sample insufficient";
+      const horizons=p.outcomes_by_horizon||{};
+      const hist=[3,5,10,15,30,60].map(h=>{const x=horizons[h];return x?h+" bars "+x.positive_pct+"% positive (n="+x.sample+"), median "+signedText(x.median_return_pct,2)+"% / MFE "+numberText(x.median_mfe_points)+" / MAE "+numberText(x.median_mae_points):h+" bars insufficient";}).join("; ");
       return p.pair+" "+p.alignment+" · latest "+latest+" · "+hist;
     });
     rows.push("<b>"+tf+"</b> · "+study.candles+" candles · "+parts.join("\n"));
@@ -541,22 +553,25 @@ function crossoverStudy(candles, timeframe) {
       }
       events.push({timestamp:rows[i].timestamp,direction,entry:+entry.toFixed(2),outcomes});
     }
-    const valid=events.filter(e=>e.outcomes[10]?.available!==false&&e.outcomes[10]?.return_pct!==undefined);
-    const latestCross=[...events].reverse().find(e=>true)||null;
+    const latestCross=[...events].reverse()[0]||null;
+    const outcomesByHorizon={};
+    for(const horizon of [3,5,10,15,30,60]){
+      const valid=events.filter(e=>e.outcomes[horizon]?.return_pct!==undefined);
+      const sorted=key=>valid.map(e=>e.outcomes[horizon][key]).sort((a,b)=>a-b);
+      outcomesByHorizon[horizon]=valid.length?{
+        sample:valid.length,
+        positive_pct:+(valid.filter(e=>e.outcomes[horizon].return_pct>0).length/valid.length*100).toFixed(1),
+        median_return_pct:+sorted("return_pct")[Math.floor(valid.length/2)].toFixed(3),
+        median_mfe_points:+sorted("mfe_points")[Math.floor(valid.length/2)].toFixed(2),
+        median_mae_points:+sorted("mae_points")[Math.floor(valid.length/2)].toFixed(2)
+      }:null;
+    }
     const currentFast=fast[latest],currentSlow=slow[latest];
     results.push({
-      pair:name,fast:+(currentFast??0).toFixed(2),slow:+(currentSlow??0).toFixed(2),
+      pair:name,fast:currentFast===null?null:+currentFast.toFixed(2),slow:currentSlow===null?null:+currentSlow.toFixed(2),
       alignment:currentFast===null||currentSlow===null?"Insufficient history":currentFast>currentSlow?"Bullish":"Bearish",
       latest_cross:latestCross?{timestamp:latestCross.timestamp,direction:latestCross.direction,entry:latestCross.entry}:null,
-      events:events.length,
-      outcomes_10_bars:valid.length?{
-        sample:valid.length,
-        win_rate_pct:+(valid.filter(e=>e.outcomes[10].return_pct>0).length/valid.length*100).toFixed(1),
-        median_return_pct:+([...valid].map(e=>e.outcomes[10].return_pct).sort((a,b)=>a-b)[Math.floor(valid.length/2)]).toFixed(3),
-        median_mfe_points:+([...valid].map(e=>e.outcomes[10].mfe_points).sort((a,b)=>a-b)[Math.floor(valid.length/2)]).toFixed(2),
-        median_mae_points:+([...valid].map(e=>e.outcomes[10].mae_points).sort((a,b)=>a-b)[Math.floor(valid.length/2)]).toFixed(2)
-      }:null,
-      recent_events:events.slice(-5)
+      events:events.length,outcomes_by_horizon:outcomesByHorizon,recent_events:events.slice(-5)
     });
   }
   const current={};
@@ -566,10 +581,10 @@ function crossoverStudy(candles, timeframe) {
 
 async function buildMultiTimeframeCrossoverReport(env,symbol) {
   const tasks=[
-    ["1m_base",()=>getHistoricalCandles(env,symbol,"1m",30)],
-    ["5m",()=>getHistoricalCandles(env,symbol,"5m",90)],
-    ["15m",()=>getHistoricalCandles(env,symbol,"15m",180)],
-    ["1H",()=>getHistoricalCandles(env,symbol,"60m",365)]
+    ["1m_base",()=>getHistoricalCandles(env,symbol,"1m",15)],
+    ["5m",()=>getHistoricalCandles(env,symbol,"5m",45)],
+    ["15m",()=>getHistoricalCandles(env,symbol,"15m",90)],
+    ["1H",()=>getHistoricalCandles(env,symbol,"60m",120)]
   ];
   const results=await Promise.all(tasks.map(async ([name,fn])=>{try{return {name,ok:true,data:await fn()};}catch(e){return {name,ok:false,error:String(e?.message||e)};}}));
   const base=results.find(x=>x.name==="1m_base");
@@ -1256,10 +1271,11 @@ function assessReportQuality(report) {
   const message = String(report?.message || "");
   const required = [
     "1. Market price", "2. Market structure and daily levels",
-    "3. Technical indicators and chart patterns", "4. Derivatives and option-chain context",
-    "5. Official trade plans and opening confirmation", "6. Global market context",
-    "7. News and catalysts", "8. Independent Gemini analyst desk",
-    "9. Chief strategist summary", "10. Data quality and limitations"
+    "3. Technical indicators and chart patterns", "4. Moving-average crossover research",
+    "5. Derivatives and option-chain context", "6. Official trade plans and opening confirmation",
+    "7. Global market context", "8. News and catalysts",
+    "9. Independent Gemini analyst desk", "10. Chief strategist summary",
+    "11. Data quality and limitations"
   ];
   const missing_sections = required.filter(title => !message.includes(title));
   const chunks = message ? splitTelegramChunks(message) : [];
@@ -1645,4 +1661,4 @@ export default {
   }
 };
 
-export { splitTelegramChunks, humanizeField, midsAlertQualifies, createSummaryImage, assessReportQuality };
+export { splitTelegramChunks, humanizeField, midsAlertQualifies, createSummaryImage, assessReportQuality, aggregateMinuteCandles, crossoverStudy, crossoverConsensus, formatCrossoverStudies };
