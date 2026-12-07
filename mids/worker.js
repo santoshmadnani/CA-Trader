@@ -159,6 +159,7 @@ function freshness(asOf) {
   const age = Math.max(0, Math.round((Date.now() - t) / 1000));
   return { age_seconds: age, freshness: age <= 90 ? "RECENT_SOURCE_TIMESTAMP" : age <= 900 ? "AGING" : "STALE_OR_CLOSED_SESSION", note: "Timestamp age only; exchange session status must also be checked" };
 }
+function freshnessLabel(asOf) { const f=freshness(asOf); if(f.freshness==="RECENT_SOURCE_TIMESTAMP") return "Recent timestamp · "+f.age_seconds+"s old (not tick verification)"; if(f.freshness==="AGING") return "Aging timestamp · "+f.age_seconds+"s old"; if(f.freshness==="STALE_OR_CLOSED_SESSION") return "Stale / closed-session timestamp · "+f.age_seconds+"s old"; return "Timestamp unavailable"; }
 function money(v) { const n = num(v); return n === null ? "N/A" : "₹" + n.toLocaleString("en-IN", { maximumFractionDigits: 2 }); }
 function quoteText(q) {
   return "📊 <b>" + q.symbol + " — " + money(q.ltp) + "</b>\n" +
@@ -992,8 +993,9 @@ function planReportBlock(plan, preMarketBias = null, crossoverReport = null) {
   const crossover=crossoverPlanContext(plan,crossoverReport);
   const blocked=liveSide&&crossover.status!=="aligned";
   const option=liveSide&&!blocked&&plan?.option&&num(plan.option.ltp)!==null?plan.option:null;
+  const marketDecision=crossoverReport?.market_decision||null;
   const recommendation=blocked?"WAIT — crossover conflict":liveSide?(decisionRaw==="BUY"?"BUY CALL":"BUY PUT"):
-    preMarketBias==="UP"?"BUY CALL BIAS — conditional after open":preMarketBias==="DOWN"?"BUY PUT BIAS — conditional after open":preMarketBias?"WAIT FOR OPENING-RANGE CONFIRMATION":"NO TRADE";
+    marketDecision?.state|| (preMarketBias==="UP"?"WAIT FOR OPENING CONFIRMATION":preMarketBias==="DOWN"?"WAIT FOR OPENING CONFIRMATION":preMarketBias?"WAIT FOR OPENING-RANGE CONFIRMATION":"NO TRADE");
   const entry=option?money(option.entry_low)+"–"+money(option.entry_high):"No executable premium entry — confirmation/verified option levels required";
   const confidence=plan?.confidence||{},track=plan?.track_record||{};
   const rate=num(track.t1_hit_rate,confidence.base_pct),sample=track.filled??confidence.n??"not supplied";
@@ -1004,6 +1006,7 @@ function planReportBlock(plan, preMarketBias = null, crossoverReport = null) {
     "<b>"+escapeHtml(horizon)+" · "+escapeHtml(tf)+"</b>",
     "Recommendation: <b>"+escapeHtml(recommendation)+"</b>"+(expired?" · expired":""),
     "Six-timeframe crossover confluence: "+escapeHtml(crossover.summary),
+    marketDecision?"Market structure: "+escapeHtml(marketDecision.reason)+" Bullish trigger "+money(marketDecision.bullish_trigger)+" · bearish trigger "+money(marketDecision.bearish_trigger):"Market structure decision: unavailable; do not infer a breakout from missing candles.",
     reference?"Historical crossover target reference (underlying): conservative target "+money(reference.conservative_target)+" · adverse reference "+money(reference.adverse_reference)+" · "+reference.positive_pct+"% positive (n="+reference.sample+"). This is a research reference, not a guaranteed target.":"Historical crossover target reference: insufficient sample; retain official levels only after confirmation.",
     blocked?"Entry rule: no entry. Wait for the execution timeframe and 1H to align, then require a pullback/retest and VWAP confirmation.": "Entry rule: require a confirmed crossover on "+escapeHtml(crossover.executionTf||tf)+" and a pullback/retest holding the 7-period average; do not chase a gap extension.",
     "Underlying entry: "+money(plan?.entry_low)+"–"+money(plan?.entry_high)+" · stop "+money(plan?.stop_loss)+" · official T1 "+money(plan?.target_1)+" · T2 "+money(plan?.target_2),
@@ -1161,6 +1164,7 @@ async function buildSymbolReport(env, symbol, label) {
     : (planResult.status === "rejected"
       ? "Official trade plans unavailable: " + escapeHtml(planResult.reason?.message || "source error")
       : "The official engine returned no trade-plan rows. Treat this as no confirmed setup, not as a directional signal.");
+  crossoverReport.market_decision = assessMarketDecision(quote, crossoverReport, metrics);
   const crossoverSummary = crossoverConsensus(crossoverReport);
   const crossoverDecisionContext = "Six-timeframe SMA 7/20 and SMA 7/50 consensus: " +
     crossoverSummary.votes.Bullish + " bullish, " + crossoverSummary.votes.Bearish + " bearish, " +
@@ -1392,7 +1396,7 @@ function buildLevelsMessage(symbol, quote, history, planData, crossoverReport = 
   const lines = [
     "📍 <b>" + escapeHtml(symbol) + " KEY LEVELS</b>",
     "Spot: " + money(quote?.ltp) + " · Change: " + (quote?.change_pct === null || quote?.change_pct === undefined ? "N/A" : signedText(quote.change_pct, 2) + "%"),
-    "Quote time: " + escapeHtml(dateTimeIST(quote?.as_of)) + " · " + escapeHtml(freshness(quote?.as_of).freshness),
+    "Quote time: " + escapeHtml(dateTimeIST(quote?.as_of)) + " · " + escapeHtml(freshnessLabel(quote?.as_of)),
     "Resistance: R1 " + money(metrics.r1) + " · R2 " + money(metrics.r2) + " · R3 " + money(metrics.r3),
     "Support: S1 " + money(metrics.s1) + " · S2 " + money(metrics.s2) + " · S3 " + money(metrics.s3),
     "Daily SMA: 7 " + money(metrics.sma7) + " · 20 " + money(metrics.sma20) + " · 50 " + money(metrics.sma50),
@@ -1954,4 +1958,4 @@ export default {
   }
 };
 
-export { splitTelegramChunks, humanizeField, midsAlertQualifies, createSummaryImage, assessReportQuality, aggregateMinuteCandles, crossoverStudy, crossoverConsensus, formatCrossoverStudies, checkCrossoverGate, crossoverPlanContext, planReportBlock, buildTelegramExecutiveBrief, nseSessionPhase, buildLevelsMessage, intradayStructure, assessMarketDecision };
+export { splitTelegramChunks, humanizeField, midsAlertQualifies, createSummaryImage, assessReportQuality, aggregateMinuteCandles, crossoverStudy, crossoverConsensus, formatCrossoverStudies, checkCrossoverGate, crossoverPlanContext, planReportBlock, buildTelegramExecutiveBrief, nseSessionPhase, buildLevelsMessage, intradayStructure, assessMarketDecision, freshnessLabel };
