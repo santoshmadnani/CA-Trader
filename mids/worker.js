@@ -502,6 +502,8 @@ function aggregateMinuteCandles(candles, interval) {
     const p = istParts(c.timestamp);
     if (p.minute < 555 || p.minute >= 930) continue;
     const bucket = Math.floor((p.minute - 555) / interval);
+    // Exclude the partial final bucket: 10m and 30m do not divide the 375-minute NSE session.
+    if (555 + (bucket + 1) * interval > 930) continue;
     const key = p.day + ":" + bucket;
     const row = grouped.get(key);
     if (!row) grouped.set(key, { timestamp:c.timestamp, open:c.open, high:c.high, low:c.low, close:c.close, volume:c.volume || 0, _day:p.day, _bucket:bucket });
@@ -544,7 +546,7 @@ function crossoverStudy(candles, timeframe) {
     for(let i=1;i<rows.length;i++){
       const direction=crossoverAt(fast,slow,i); if(!direction)continue;
       const future=rows.slice(i+1,Math.min(rows.length,i+61));
-      const entry=rows[i+1]?.open ?? rows[i].close, sign=direction==="Bullish"?1:-1;
+      const entry=rows[i+1]?.open ?? null, sign=direction==="Bullish"?1:-1;
       const outcomes={};
       for(const horizon of [3,5,10,15,30,60]){
         if(future.length<horizon){outcomes[horizon]={available:false};continue;}
@@ -554,7 +556,7 @@ function crossoverStudy(candles, timeframe) {
         const mae=Math.max(...slice.map(c=>sign>0?entry-c.low:c.high-entry));
         outcomes[horizon]={return_pct:+((terminal-entry)/entry*100*sign).toFixed(3),mfe_points:+mfe.toFixed(2),mae_points:+mae.toFixed(2)};
       }
-      events.push({timestamp:rows[i].timestamp,direction,entry:+entry.toFixed(2),entry_timestamp:rows[i+1]?.timestamp||null,outcomes});
+      events.push({timestamp:rows[i].timestamp,direction,entry:entry===null?null:+entry.toFixed(2),entry_timestamp:rows[i+1]?.timestamp||null,outcomes});
     }
     const latestCross=[...events].reverse()[0]||null;
     const outcomesByHorizon={};
