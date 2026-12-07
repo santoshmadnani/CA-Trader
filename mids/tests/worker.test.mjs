@@ -92,16 +92,80 @@ test("daily canary quality check requires all report sections, valid chunks and 
     "1. Market price",
     "2. Market structure and daily levels",
     "3. Technical indicators and chart patterns",
-    "4. Derivatives and option-chain context",
-    "5. Official trade plans and opening confirmation",
-    "6. Global market context",
-    "7. News and catalysts",
-    "8. Independent Gemini analyst desk",
-    "9. Chief strategist summary",
-    "10. Data quality and limitations"
+    "4. Moving-average crossover research",
+    "5. Derivatives and option-chain context",
+    "6. Official trade plans and opening confirmation",
+    "7. Global market context",
+    "8. News and catalysts",
+    "9. Independent Gemini analyst desk",
+    "10. Chief strategist summary",
+    "11. Data quality and limitations"
   ];
   const report = { message: headings.join("\n\n"), imageBytes: new Uint8Array(8) };
   assert.equal(mids.assessReportQuality(report).ok, true);
   assert.equal(mids.assessReportQuality({ ...report, message: headings.slice(1).join("\n\n") }).ok, false);
   assert.equal(mids.assessReportQuality({ ...report, imageBytes: null }).ok, false);
+});
+
+
+test("multi-timeframe crossover study calculates MA states and historical event outcomes", () => {
+  const candles=[];
+  let close=100;
+  for(let i=0;i<260;i++){
+    close += i<120 ? -0.15 : 0.28;
+    const d=new Date(Date.UTC(2026,10,1,3,45+i*5));
+    candles.push({timestamp:d.toISOString(),open:close-0.1,high:close+0.5,low:close-0.5,close,volume:1000});
+  }
+  const study=mids.crossoverStudy(candles,"5m");
+  assert.equal(study.timeframe,"5m");
+  assert.equal(study.candles,260);
+  assert.ok(study.current_averages["SMA 7"]!==null);
+  assert.ok(study.pairs.every(p=>p.events>=0));
+  assert.ok(study.pairs[0].outcomes_by_horizon);
+  assert.ok(Object.hasOwn(study.pairs[0].outcomes_by_horizon,60));
+});
+
+test("minute candles aggregate into session-anchored 3m, 10m and 30m OHLCV", () => {
+  const candles=[];
+  for(let i=0;i<60;i++){
+    const minute=9*60+15+i;
+    const d=new Date(Date.UTC(2026,11,4,minute/60-5,minute%60-30));
+    const px=25000+i;
+    candles.push({timestamp:d.toISOString(),open:px,high:px+2,low:px-2,close:px+1,volume:10});
+  }
+  const three=mids.aggregateMinuteCandles(candles,3);
+  const ten=mids.aggregateMinuteCandles(candles,10);
+  const thirty=mids.aggregateMinuteCandles(candles,30);
+  assert.ok(three.length>=19);
+  assert.ok(ten.length>=5);
+  assert.ok(thirty.length>=1);
+  assert.equal(three[0].open,25000);
+  assert.equal(three[0].volume,30);
+});
+
+test("crossover consensus gate requires 1H and at least four aligned timeframes", () => {
+  const report={studies:{}};
+  for(const tf of ["3m","5m","10m","15m","30m","1H"]){
+    report.studies[tf]={candles:100,pairs:[{alignment:"Bullish"},{alignment:"Bullish"}]};
+  }
+  assert.equal(mids.checkCrossoverGate(report,{decision:"BUY"}).ok,true);
+  report.studies["1H"].pairs[0].alignment="Bearish";
+  report.studies["1H"].pairs[1].alignment="Bearish";
+  assert.equal(mids.checkCrossoverGate(report,{decision:"BUY"}).ok,false);
+});
+
+test("Gemini image generation requests a 16:9 infographic and extracts returned image bytes", async () => {
+  const originalFetch=globalThis.fetch;
+  const pixel=Buffer.from([137,80,78,71,13,10,26,10,...Array(1000).fill(1)]).toString("base64");
+  globalThis.fetch=async (url,init)=>{
+    assert.match(String(url),/models\/gemini-3-pro-image:generateContent$/);
+    const body=JSON.parse(init.body);
+    assert.deepEqual(body.generationConfig.responseModalities,["TEXT","IMAGE"]);
+    assert.equal(body.generationConfig.imageConfig.aspectRatio,"16:9");
+    return new Response(JSON.stringify({candidates:[{content:{parts:[{inlineData:{mimeType:"image/png",data:pixel}}]}}]}),{status:200,headers:{"content-type":"application/json"}});
+  };
+  try{
+    const bytes=await mids.createSummaryImage({GEMINI_API_KEY:"test"},"NIFTY",{quote:{ltp:25000}});
+    assert.ok(bytes.byteLength>1000);
+  }finally{globalThis.fetch=originalFetch;}
 });

@@ -171,7 +171,7 @@ function quoteText(q) {
     "\nTimestamp check: " + freshness(q.as_of).freshness +
     "\n<i>Timestamp age is not proof of a live exchange tick. Verify market session before acting.</i>";
 }
-async function createSummaryImage(env, symbol, data) {
+async function createFallbackSummaryImage(env, symbol, data) {
   const forecast = data?.pre_market?.forecast?.prediction || {};
   const gaps = data?.pre_market?.gap_statistics?.gap_refill || {};
   const up = gaps.up_gaps || {}, down = gaps.down_gaps || {};
@@ -240,6 +240,71 @@ async function createSummaryImage(env, symbol, data) {
   return bytes;
 }
 
+
+async function createSummaryImage(env, symbol, data) {
+  if (!env.GEMINI_API_KEY) {
+    await recordDiagnostic(env,{type:"image",stage:"gemini_generation",ok:false,reason:"GEMINI_API_KEY not configured; deterministic fallback used"});
+    return createFallbackSummaryImage(env,symbol,data);
+  }
+  const model=String(env.GEMINI_IMAGE_MODEL||"gemini-3-pro-image").trim();
+  const evidence={
+    symbol,generated_at:data?.generated_at,session:data?.session,mode:data?.mode,
+    quote:data?.quote,daily_metrics:data?.daily_metrics,
+    pre_market:data?.pre_market?.forecast?.prediction,
+    technical_pack:data?.technical_pack,
+    crossover_studies:data?.multi_timeframe_crossovers,
+    option_chain:data?.live_option_chain,
+    official_plans:data?.official_plans,news:(data?.news||[]).slice(0,4),
+    strategist_summary:data?.strategist_summary
+  };
+  const prompt="Create a premium institutional-quality Indian equity index market decision infographic, landscape 16:9, 1K resolution, dark navy background, restrained teal/green/red accents, clean editorial grid, crisp readable typography, professional financial terminal design. Title: "+symbol+" Market Intelligence Brief. Use ONLY the facts in the supplied JSON. Do not invent or extrapolate any number. Do not add unsupported market facts. Show: (1) market verdict and session state, (2) six timeframe trend/crossover table for 3m, 5m, 10m, 15m, 30m and 1H, (3) key price and daily levels, (4) momentum/volatility, (5) derivatives only if supplied, (6) bullish/base/bearish scenarios and no-trade condition, (7) best official trade plan or NO TRADE, (8) data quality. Clearly label historical crossover results as backtest evidence, not forecasts. If a field is missing, write 'Not supplied' or omit it; never write N/A repeatedly. Prioritise concise legible labels over decorative graphics. Avoid charts that imply a future price path. Include source/time freshness. JSON evidence: "+JSON.stringify(evidence).slice(0,18000);
+  const url="https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent(model)+":generateContent";
+  const response=await fetch(url,{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_API_KEY},
+    body:JSON.stringify({contents:[{parts:[{text:prompt}]}],generationConfig:{responseModalities:["TEXT","IMAGE"],imageConfig:{aspectRatio:"16:9",imageSize:"1K"}}}),
+    signal:AbortSignal.timeout(60000)});
+  const payload=await response.json();
+  if(!response.ok)throw new Error("Gemini image model "+model+" returned HTTP "+response.status+": "+JSON.stringify(payload).slice(0,450));
+  const parts=payload?.candidates?.[0]?.content?.parts||[];
+  const imagePart=parts.find(p=>p.inlineData?.data||p.inline_data?.data);
+  const encoded=imagePart?.inlineData?.data||imagePart?.inline_data?.data;
+  if(!encoded)throw new Error("Gemini image model returned no image part");
+  const binary=atob(encoded);
+  const bytes=Uint8Array.from(binary,ch=>ch.charCodeAt(0));
+  if(bytes.length<1000||bytes.length>8*1024*1024)throw new Error("Gemini image output has invalid size: "+bytes.length);
+  const mime=imagePart.inlineData?.mimeType||imagePart.inline_data?.mime_type||"image/png";
+  if(!mime.startsWith("image/"))throw new Error("Gemini returned a non-image payload");
+  await recordDiagnostic(env,{type:"image",stage:"gemini_generation",ok:true,model,bytes:bytes.length,mime});
+  return bytes.buffer;
+}
+
+function crossoverConsensus(report) {
+  const votes={Bullish:0,Bearish:0,Mixed:0,Unavailable:0},by_timeframe={};
+  for(const tf of ["3m","5m","10m","15m","30m","1H"]){
+    const study=report?.studies?.[tf],pairs=study?.pairs||[];
+    const a=pairs[0]?.alignment,b=pairs[1]?.alignment;
+    const bias=study?.candles>=50&&a&&b&&a===b?a:"Mixed";
+    by_timeframe[tf]=bias;
+    votes[bias==="Bullish"?"Bullish":bias==="Bearish"?"Bearish":bias==="Mixed"?"Mixed":"Unavailable"]++;
+  }
+  return {votes,by_timeframe};
+}
+function formatCrossoverStudies(report) {
+  if(!report)return "Historical crossover study unavailable.";
+  const rows=[];
+  for(const tf of ["3m","5m","10m","15m","30m","1H"]){
+    const study=report.studies?.[tf];
+    if(!study||study.candles<55){rows.push("<b>"+tf+"</b>: Insufficient history ("+(study?.candles||0)+" completed candles).");continue;}
+    const parts=(study.pairs||[]).map(p=>{
+      const latest=p.latest_cross? p.latest_cross.direction+" at "+dateTimeIST(p.latest_cross.timestamp)+" · entry "+money(p.latest_cross.entry):"No crossover in retained history";
+      const horizons=p.outcomes_by_horizon||{};
+      const hist=[3,5,10,15,30,60].map(h=>{const x=horizons[h];return x?h+" bars "+x.positive_pct+"% positive (n="+x.sample+"), median "+signedText(x.median_return_pct,2)+"% / MFE "+numberText(x.median_mfe_points)+" / MAE "+numberText(x.median_mae_points):h+" bars insufficient";}).join("; ");
+      return p.pair+" "+p.alignment+" · latest "+latest+" · "+hist;
+    });
+    rows.push("<b>"+tf+"</b> · "+study.candles+" candles · "+parts.join("\n"));
+  }
+  return rows.join("\n\n");
+}
+
 function splitTelegramChunks(text, limit = 3500) {
   const blocks = String(text).replace(/\r\n/g, "\n").split(/\n{2,}/).filter(Boolean);
   const chunks = [];
@@ -297,7 +362,10 @@ async function telegramPhoto(env, chatId, pngBytes, caption = "MIDS market snaps
   form.append("chat_id", String(chatId));
   form.append("caption", String(caption).slice(0, 900));
   form.append("parse_mode", "HTML");
-  form.append("photo", new Blob([pngBytes], { type: "image/png" }), "mids-summary.png");
+  const imageView = new Uint8Array(pngBytes);
+  const isJpeg = imageView[0] === 0xff && imageView[1] === 0xd8;
+  const mime = isJpeg ? "image/jpeg" : "image/png";
+  form.append("photo", new Blob([pngBytes], { type: mime }), isJpeg ? "mids-summary.jpg" : "mids-summary.png");
   const r = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendPhoto", {
     method: "POST", body: form, signal: AbortSignal.timeout(25000)
   });
@@ -405,6 +473,135 @@ async function getDailyHistory(env, symbol) {
   const s = String(symbol || "").toUpperCase().replace(/[^A-Z0-9_-]/g, "");
   if (!SYMBOLS.includes(s)) throw new Error("Unsupported index symbol: " + s);
   return caRequest(env, "/api/mcp/historical/" + encodeURIComponent(s) + "?timeframe=1D&days=120");
+}
+
+async function getHistoricalCandles(env, symbol, timeframe, days) {
+  const s = String(symbol || "").toUpperCase();
+  if (!SYMBOLS.includes(s)) throw new Error("Unsupported index symbol: " + s);
+  const params = new URLSearchParams({ timeframe, days: String(days) });
+  const data = await caRequest(env, "/api/mcp/historical/" + encodeURIComponent(s) + "?" + params.toString(), {}, 45000);
+  const candles = Array.isArray(data?.candles) ? data.candles : [];
+  if (!candles.length) throw new Error("No historical " + timeframe + " candles returned");
+  return candles.map(c => ({
+    timestamp: c.timestamp || (c.date ? c.date + "T09:15:00+05:30" : null),
+    open: num(c.open), high: num(c.high), low: num(c.low), close: num(c.close), volume: num(c.volume) || 0
+  })).filter(c => c.timestamp && [c.open,c.high,c.low,c.close].every(v => v !== null))
+    .sort((a,b) => Date.parse(a.timestamp)-Date.parse(b.timestamp));
+}
+
+function istParts(timestamp) {
+  const d = new Date(timestamp);
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: IST, year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hourCycle:"h23" }).formatToParts(d);
+  const o = Object.fromEntries(parts.map(p => [p.type,p.value]));
+  return { day:o.year+"-"+o.month+"-"+o.day, minute:Number(o.hour)*60+Number(o.minute) };
+}
+
+function aggregateMinuteCandles(candles, interval) {
+  const grouped = new Map();
+  for (const c of candles) {
+    const p = istParts(c.timestamp);
+    if (p.minute < 555 || p.minute >= 930) continue;
+    const bucket = Math.floor((p.minute - 555) / interval);
+    const key = p.day + ":" + bucket;
+    const row = grouped.get(key);
+    if (!row) grouped.set(key, { timestamp:c.timestamp, open:c.open, high:c.high, low:c.low, close:c.close, volume:c.volume || 0, _day:p.day, _bucket:bucket });
+    else { row.high=Math.max(row.high,c.high); row.low=Math.min(row.low,c.low); row.close=c.close; row.volume+=c.volume||0; }
+  }
+  return [...grouped.values()].sort((a,b)=>Date.parse(a.timestamp)-Date.parse(b.timestamp))
+    .filter(c => {
+      const p=istParts(c.timestamp);
+      const endMinute=555+(c._bucket+1)*interval;
+      return p.day < todayIST() || endMinute <= new Date().toLocaleString("en-GB",{timeZone:IST,hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).split(":").map(Number).reduce((h,m)=>h*60+m,0);
+    }).map(({_day,_bucket,...c})=>c);
+}
+
+function smaSeries(values, period) {
+  const out=Array(values.length).fill(null); let sum=0;
+  for(let i=0;i<values.length;i++){sum+=values[i];if(i>=period)sum-=values[i-period];if(i>=period-1)out[i]=sum/period;}
+  return out;
+}
+function emaSeries(values, period) {
+  const out=[]; const k=2/(period+1); let v=values[0] ?? 0;
+  for(let i=0;i<values.length;i++){v=i===0?values[i]:values[i]*k+v*(1-k);out.push(v);}
+  return out;
+}
+function crossoverAt(fast, slow, i) {
+  if(i<1||fast[i-1]===null||slow[i-1]===null||fast[i]===null||slow[i]===null)return null;
+  if(fast[i-1]<=slow[i-1]&&fast[i]>slow[i])return "Bullish";
+  if(fast[i-1]>=slow[i-1]&&fast[i]<slow[i])return "Bearish";
+  return null;
+}
+function crossoverStudy(candles, timeframe) {
+  const rows=candles||[], closes=rows.map(c=>c.close), highs=rows.map(c=>c.high), lows=rows.map(c=>c.low);
+  const series={
+    "SMA 7":smaSeries(closes,7),"SMA 20":smaSeries(closes,20),"SMA 50":smaSeries(closes,50),
+    "EMA 9":emaSeries(closes,9),"EMA 21":emaSeries(closes,21),"EMA 50":emaSeries(closes,50),"EMA 200":emaSeries(closes,200)
+  };
+  const pairs=[["SMA 7/20","SMA 7","SMA 20"],["SMA 7/50","SMA 7","SMA 50"],["EMA 9/21","EMA 9","EMA 21"],["EMA 9/50","EMA 9","EMA 50"]];
+  const latest=rows.length-1, results=[];
+  for(const [name,a,b] of pairs){
+    const fast=series[a],slow=series[b],events=[];
+    for(let i=1;i<rows.length-1;i++){
+      const direction=crossoverAt(fast,slow,i); if(!direction)continue;
+      const future=rows.slice(i+1,Math.min(rows.length,i+61));
+      const entry=rows[i].close, sign=direction==="Bullish"?1:-1;
+      const outcomes={};
+      for(const horizon of [3,5,10,15,30,60]){
+        if(future.length<horizon){outcomes[horizon]={available:false};continue;}
+        const slice=future.slice(0,horizon);
+        const terminal=slice[horizon-1].close;
+        const mfe=Math.max(...slice.map(c=>sign>0?c.high-entry:entry-c.low));
+        const mae=Math.max(...slice.map(c=>sign>0?entry-c.low:c.high-entry));
+        outcomes[horizon]={return_pct:+((terminal-entry)/entry*100*sign).toFixed(3),mfe_points:+mfe.toFixed(2),mae_points:+mae.toFixed(2)};
+      }
+      events.push({timestamp:rows[i].timestamp,direction,entry:+entry.toFixed(2),outcomes});
+    }
+    const latestCross=[...events].reverse()[0]||null;
+    const outcomesByHorizon={};
+    for(const horizon of [3,5,10,15,30,60]){
+      const valid=events.filter(e=>e.outcomes[horizon]?.return_pct!==undefined);
+      const sorted=key=>valid.map(e=>e.outcomes[horizon][key]).sort((a,b)=>a-b);
+      outcomesByHorizon[horizon]=valid.length?{
+        sample:valid.length,
+        positive_pct:+(valid.filter(e=>e.outcomes[horizon].return_pct>0).length/valid.length*100).toFixed(1),
+        median_return_pct:+sorted("return_pct")[Math.floor(valid.length/2)].toFixed(3),
+        median_mfe_points:+sorted("mfe_points")[Math.floor(valid.length/2)].toFixed(2),
+        median_mae_points:+sorted("mae_points")[Math.floor(valid.length/2)].toFixed(2)
+      }:null;
+    }
+    const currentFast=fast[latest],currentSlow=slow[latest];
+    results.push({
+      pair:name,fast:currentFast===null?null:+currentFast.toFixed(2),slow:currentSlow===null?null:+currentSlow.toFixed(2),
+      alignment:currentFast===null||currentSlow===null?"Insufficient history":currentFast>currentSlow?"Bullish":"Bearish",
+      latest_cross:latestCross?{timestamp:latestCross.timestamp,direction:latestCross.direction,entry:latestCross.entry}:null,
+      events:events.length,outcomes_by_horizon:outcomesByHorizon,recent_events:events.slice(-5)
+    });
+  }
+  const current={};
+  for(const key of Object.keys(series)){const v=series[key][latest];current[key]=v===null||v===undefined?null:+v.toFixed(2);}
+  return {timeframe,candles:rows.length,last_candle:rows[latest]?.timestamp||null,latest_close:rows[latest]?.close??null,current_averages:current,pairs:results};
+}
+
+async function buildMultiTimeframeCrossoverReport(env,symbol) {
+  const tasks=[
+    ["1m_base",()=>getHistoricalCandles(env,symbol,"1m",15)],
+    ["5m",()=>getHistoricalCandles(env,symbol,"5m",45)],
+    ["15m",()=>getHistoricalCandles(env,symbol,"15m",90)],
+    ["1H",()=>getHistoricalCandles(env,symbol,"60m",120)]
+  ];
+  const results=await Promise.all(tasks.map(async ([name,fn])=>{try{return {name,ok:true,data:await fn()};}catch(e){return {name,ok:false,error:String(e?.message||e)};}}));
+  const base=results.find(x=>x.name==="1m_base");
+  const map={
+    "3m":base?.ok?aggregateMinuteCandles(base.data,3):[],
+    "10m":base?.ok?aggregateMinuteCandles(base.data,10):[],
+    "30m":base?.ok?aggregateMinuteCandles(base.data,30):[],
+    "5m":results.find(x=>x.name==="5m")?.data||[],
+    "15m":results.find(x=>x.name==="15m")?.data||[],
+    "1H":results.find(x=>x.name==="1H")?.data||[]
+  };
+  const studies={};
+  for(const tf of ["3m","5m","10m","15m","30m","1H"])studies[tf]=crossoverStudy(map[tf],tf);
+  return {generated_at:new Date().toISOString(),symbol,source:"Upstox historical OHLCV; 3m/10m/30m aggregated from 1m candles",source_status:results.map(x=>({timeframe:x.name,ok:x.ok,candles:x.data?.length||0,error:x.error||null})),studies};
 }
 
 function escapeHtml(value) {
@@ -744,6 +941,7 @@ async function buildSymbolReport(env, symbol, label) {
     ["quote", () => getQuote(env, s)],
     ["official_trade_plans", () => getOfficialPlans(env, s)],
     ["daily_history", () => getDailyHistory(env, s)],
+    ["multi_timeframe_crossovers", () => buildMultiTimeframeCrossoverReport(env, s)],
     ["news", () => getNews(env, s, 40)],
     ["technical_pack_" + timeframe, () => getTechnicalPack(env, s, timeframe)],
     ["pre_market_forecast", () => preMarketMode ? getPreMarketData(env, s) : Promise.resolve(null)],
@@ -755,6 +953,7 @@ async function buildSymbolReport(env, symbol, label) {
   const quoteResult = getStage("quote");
   const planResult = getStage("official_trade_plans");
   const historyResult = getStage("daily_history");
+  const crossoverResult = getStage("multi_timeframe_crossovers");
   const newsResult = getStage("news");
   const technicalResult = getStage("technical_pack_" + timeframe);
   const preMarketResult = getStage("pre_market_forecast");
@@ -765,6 +964,8 @@ async function buildSymbolReport(env, symbol, label) {
   const plans = Array.isArray(planData?.plans) ? planData.plans : [];
   const history = historyResult.value || null;
   const metrics = dailyMetrics(history);
+  const crossoverReport = crossoverResult.value || null;
+  const crossoverBlock = formatCrossoverStudies(crossoverReport);
   const news = newsResult.value ? newsItems(newsResult.value) : [];
   const technicalPack = technicalResult.value || null;
   const preMarketData = preMarketResult.value || null;
@@ -796,17 +997,26 @@ async function buildSymbolReport(env, symbol, label) {
     : (planResult.status === "rejected"
       ? "Official trade plans unavailable: " + escapeHtml(planResult.reason?.message || "source error")
       : "The official engine returned no trade-plan rows. Treat this as no confirmed setup, not as a directional signal.");
+  const crossoverSummary = crossoverConsensus(crossoverReport);
+  const crossoverDecisionContext = "Six-timeframe SMA 7/20 and SMA 7/50 consensus: " +
+    crossoverSummary.votes.Bullish + " bullish, " + crossoverSummary.votes.Bearish + " bearish, " +
+    crossoverSummary.votes.Mixed + " mixed, " + crossoverSummary.votes.Unavailable + " unavailable. " +
+    "3m " + crossoverSummary.by_timeframe["3m"] + " · 5m " + crossoverSummary.by_timeframe["5m"] +
+    " · 10m " + crossoverSummary.by_timeframe["10m"] + " · 15m " + crossoverSummary.by_timeframe["15m"] +
+    " · 30m " + crossoverSummary.by_timeframe["30m"] + " · 1H " + crossoverSummary.by_timeframe["1H"] +
+    ". Historical MFE/MAE is research evidence; official plan entry, stop and targets are not changed until a separate walk-forward validation proves an improvement.";
 
   const marketData = {
     symbol: s, generated_at: new Date().toISOString(), session: sessionData,
     mode: liveMode ? "live" : "pre-market / closed",
     quote, quote_freshness: freshness(qAsOf), daily_metrics: metrics,
-    pre_market: preMarketData, technical_pack: technicalPack, live_option_chain: optionData,
-    global_market_context: globalData, official_plans: plans, news
+    pre_market: preMarketData, technical_pack: technicalPack, multi_timeframe_crossovers: crossoverReport,
+    live_option_chain: optionData, global_market_context: globalData, official_plans: plans, news
   };
   const [aiSummaryResult, agentDeskResult] = await Promise.all([
     measured(env, "gemini_market_summary", () => geminiSummary(env,
       "You are MIDS chief market strategist for an Indian index options buyer. Write 5-7 concise sentences using only the JSON facts. " +
+      "Use the six-timeframe historical crossover study as a required input. Compare fresh crossover direction, alignment and 10-bar event-study results; do not infer a crossover when none is reported. " +
       "Cover trend across timeframes, price action, moving averages/crossovers, momentum, volatility regime, support/resistance, chart/candlestick patterns, " +
       "option-chain/IV/OI where available, macro/news and the official plan/backtest. Then state bullish, base and bearish scenarios with only sourced trigger/invalidation levels, " +
       "what would change the bias, and explicit no-trade conditions. " +
@@ -858,6 +1068,7 @@ async function buildSymbolReport(env, symbol, label) {
     "Quote: " + (quote ? freshness(qAsOf).freshness : "unavailable"),
     "Official plans: " + (planResult.status === "fulfilled" ? plans.length + " plan rows" : "request failed"),
     "Technical pack: " + (technicalPack?.available ? "available" : "unavailable / incomplete"),
+    "Multi-timeframe crossover study: " + (crossoverReport ? crossoverReport.source_status.map(x=>x.timeframe+":"+(x.ok?"ok ("+x.candles+" candles)":"failed ("+x.error+")")).join(", ") : "unavailable"),
     "News: " + (newsResult.status === "fulfilled" ? news.length + " relevant items displayed" : "source unavailable"),
     "Gemini: " + (env.GEMINI_API_KEY ? "configured" : "not configured"),
     "Not supplied by connected feeds: GIFT Nifty, live FII/DII flow and market-wide breadth are not inferred."
@@ -869,14 +1080,15 @@ async function buildSymbolReport(env, symbol, label) {
     "<b>1. Market price</b>\n" + quoteBlock,
     "<b>2. Market structure and daily levels</b>\n" + dailyLines,
     "<b>3. Technical indicators and chart patterns (" + escapeHtml(timeframe) + ")</b>\n" + technicalBlock,
-    "<b>4. Derivatives and option-chain context</b>\n" + optionBlock,
-    "<b>5. Official trade plans and opening confirmation</b>\n" + planBlocks,
-    "<b>6. Global market context</b>\n" + (globalLines.join(" · ") || "No global quotes returned by the connected feed.") +
+    "<b>4. Moving-average crossover research · Six timeframes</b>\n" + crossoverBlock,
+    "<b>5. Derivatives and option-chain context</b>\n" + optionBlock,
+    "<b>6. Official trade plans and opening confirmation</b>\n" + planBlocks + "\n\n" + crossoverDecisionContext,
+    "<b>7. Global market context</b>\n" + (globalLines.join(" · ") || "No global quotes returned by the connected feed.") +
       "\n\nGIFT Nifty is shown only when supplied by the feed; otherwise it remains unavailable.",
-    "<b>7. News and catalysts</b>\n" + newsLines,
-    "<b>8. Independent Gemini analyst desk</b>\n" + agentDesk,
-    "<b>9. Chief strategist summary</b>\n" + escapeHtml(String(aiSummary).slice(0, 1400)),
-    "<b>10. Data quality and limitations</b>\n" + dataQuality,
+    "<b>8. News and catalysts</b>\n" + newsLines,
+    "<b>9. Independent Gemini analyst desk</b>\n" + agentDesk,
+    "<b>10. Chief strategist summary</b>\n" + escapeHtml(String(aiSummary).slice(0, 1400)),
+    "<b>11. Data quality and limitations</b>\n" + dataQuality,
     "<i>All entry, stop and target values are labelled as underlying or option-premium levels. Missing data is not estimated. Historical statistics are evidence, not guarantees. Options buying analysis only; manual execution only. MIDS never places orders.</i>"
   ].filter(Boolean);
   const message = sections.join("\n\n");
@@ -887,8 +1099,13 @@ async function buildSymbolReport(env, symbol, label) {
     technical_ok: !!technicalPack?.available, news_count: news.length
   });
   let imageBytes = null;
+  marketData.strategist_summary = String(aiSummary).slice(0, 1800);
   const imageResult = await measured(env, "summary_image_render", () => createSummaryImage(env, s, marketData), { symbol: s });
   if (imageResult.status === "fulfilled") imageBytes = imageResult.value;
+  else {
+    const fallback = await measured(env, "summary_image_fallback", () => createFallbackSummaryImage(env, s, marketData), { symbol: s });
+    if (fallback.status === "fulfilled") imageBytes = fallback.value;
+  }
   return { symbol: s, message, imageBytes, marketData, image_sent: null };
 }
 
@@ -947,6 +1164,26 @@ function midsAlertQualifies(plan) {
   };
 }
 
+async function getCachedCrossoverReport(env,symbol) {
+  const key="crossovers:latest:"+symbol;
+  try {
+    const cached=await env.MIDS_KV?.get(key);
+    if(cached){const parsed=JSON.parse(cached);if(Date.now()-Date.parse(parsed.generated_at)<5*60*1000)return parsed;}
+  } catch {}
+  const report=await buildMultiTimeframeCrossoverReport(env,symbol);
+  try { await env.MIDS_KV?.put(key,JSON.stringify(report),{expirationTtl:300}); } catch {}
+  return report;
+}
+function checkCrossoverGate(report,plan) {
+  if(!report)return {ok:false,reason:"Six-timeframe crossover evidence unavailable"};
+  const consensus=crossoverConsensus(report);
+  const wanted=String(plan?.decision||"").toUpperCase()==="BUY"?"Bullish":"Bearish";
+  const aligned=consensus.votes[wanted]||0;
+  const oneHour=consensus.by_timeframe["1H"];
+  if(oneHour!==wanted)return {ok:false,reason:"1H moving-average crossover alignment conflicts with the proposed direction"};
+  if(aligned<4)return {ok:false,reason:"Only "+aligned+"/6 timeframes align with "+wanted+" crossover direction"};
+  return {ok:true,reason:aligned+"/6 timeframes and 1H confirm "+wanted+" crossover alignment"};
+}
 function liveAlertSignature(symbol, plan) {
   const option = plan.option || {};
   return [
@@ -1015,10 +1252,13 @@ async function runLiveRecommendationScan(env) {
   const maxPerDay = 10;
   let evaluated = 0, qualified = 0, sent = 0;
   const reasons = {};
-  const planResults = await Promise.all(SYMBOLS.map(async symbol => ({
-    symbol,
-    result: await measured(env, "live_scan_plans", () => getOfficialPlans(env, symbol), { symbol })
-  })));
+  const planResults = await Promise.all(SYMBOLS.map(async symbol => {
+    const [result,crossover] = await Promise.all([
+      measured(env, "live_scan_plans", () => getOfficialPlans(env, symbol), { symbol }),
+      measured(env, "live_scan_crossovers", () => getCachedCrossoverReport(env,symbol), { symbol })
+    ]);
+    return { symbol, result, crossover: crossover.status==="fulfilled"?crossover.value:null };
+  }));
   for (const item of planResults) {
     const symbol = item.symbol;
     const result = item.result;
@@ -1027,6 +1267,12 @@ async function runLiveRecommendationScan(env) {
     for (const plan of plans) {
       evaluated++;
       const check = midsAlertQualifies(plan);
+      if (check.ok) {
+        const crossoverGate = checkCrossoverGate(item.crossover,plan);
+        if (!crossoverGate.ok) check.reasons.unshift(crossoverGate.reason);
+        else check.reasons.push(crossoverGate.reason);
+        check.ok = crossoverGate.ok;
+      }
       if (!check.ok) {
         const key = check.reasons[0] || "Unknown filter";
         reasons[key] = (reasons[key] || 0) + 1;
@@ -1070,10 +1316,11 @@ function assessReportQuality(report) {
   const message = String(report?.message || "");
   const required = [
     "1. Market price", "2. Market structure and daily levels",
-    "3. Technical indicators and chart patterns", "4. Derivatives and option-chain context",
-    "5. Official trade plans and opening confirmation", "6. Global market context",
-    "7. News and catalysts", "8. Independent Gemini analyst desk",
-    "9. Chief strategist summary", "10. Data quality and limitations"
+    "3. Technical indicators and chart patterns", "4. Moving-average crossover research",
+    "5. Derivatives and option-chain context", "6. Official trade plans and opening confirmation",
+    "7. Global market context", "8. News and catalysts",
+    "9. Independent Gemini analyst desk", "10. Chief strategist summary",
+    "11. Data quality and limitations"
   ];
   const missing_sections = required.filter(title => !message.includes(title));
   const chunks = message ? splitTelegramChunks(message) : [];
@@ -1459,4 +1706,4 @@ export default {
   }
 };
 
-export { splitTelegramChunks, humanizeField, midsAlertQualifies, createSummaryImage, assessReportQuality };
+export { splitTelegramChunks, humanizeField, midsAlertQualifies, createSummaryImage, assessReportQuality, aggregateMinuteCandles, crossoverStudy, crossoverConsensus, formatCrossoverStudies, checkCrossoverGate };
