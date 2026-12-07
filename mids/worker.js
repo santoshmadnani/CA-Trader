@@ -362,7 +362,10 @@ async function telegramPhoto(env, chatId, pngBytes, caption = "MIDS market snaps
   form.append("chat_id", String(chatId));
   form.append("caption", String(caption).slice(0, 900));
   form.append("parse_mode", "HTML");
-  form.append("photo", new Blob([pngBytes], { type: "image/png" }), "mids-summary.png");
+  const imageView = new Uint8Array(pngBytes);
+  const isJpeg = imageView[0] === 0xff && imageView[1] === 0xd8;
+  const mime = isJpeg ? "image/jpeg" : "image/png";
+  form.append("photo", new Blob([pngBytes], { type: mime }), isJpeg ? "mids-summary.jpg" : "mids-summary.png");
   const r = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendPhoto", {
     method: "POST", body: form, signal: AbortSignal.timeout(25000)
   });
@@ -1088,8 +1091,13 @@ async function buildSymbolReport(env, symbol, label) {
     technical_ok: !!technicalPack?.available, news_count: news.length
   });
   let imageBytes = null;
+  marketData.strategist_summary = String(aiSummary).slice(0, 1800);
   const imageResult = await measured(env, "summary_image_render", () => createSummaryImage(env, s, marketData), { symbol: s });
   if (imageResult.status === "fulfilled") imageBytes = imageResult.value;
+  else {
+    const fallback = await measured(env, "summary_image_fallback", () => createFallbackSummaryImage(env, s, marketData), { symbol: s });
+    if (fallback.status === "fulfilled") imageBytes = fallback.value;
+  }
   return { symbol: s, message, imageBytes, marketData, image_sent: null };
 }
 
@@ -1148,6 +1156,26 @@ function midsAlertQualifies(plan) {
   };
 }
 
+async function getCachedCrossoverReport(env,symbol) {
+  const key="crossovers:latest:"+symbol;
+  try {
+    const cached=await env.MIDS_KV?.get(key);
+    if(cached){const parsed=JSON.parse(cached);if(Date.now()-Date.parse(parsed.generated_at)<5*60*1000)return parsed;}
+  } catch {}
+  const report=await buildMultiTimeframeCrossoverReport(env,symbol);
+  try { await env.MIDS_KV?.put(key,JSON.stringify(report),{expirationTtl:300}); } catch {}
+  return report;
+}
+function checkCrossoverGate(report,plan) {
+  if(!report)return {ok:false,reason:"Six-timeframe crossover evidence unavailable"};
+  const consensus=crossoverConsensus(report);
+  const wanted=String(plan?.decision||"").toUpperCase()==="BUY"?"Bullish":"Bearish";
+  const aligned=consensus.votes[wanted]||0;
+  const oneHour=consensus.by_timeframe["1H"];
+  if(oneHour!==wanted)return {ok:false,reason:"1H moving-average crossover alignment conflicts with the proposed direction"};
+  if(aligned<4)return {ok:false,reason:"Only "+aligned+"/6 timeframes align with "+wanted+" crossover direction"};
+  return {ok:true,reason:aligned+"/6 timeframes and 1H confirm "+wanted+" crossover alignment"};
+}
 function liveAlertSignature(symbol, plan) {
   const option = plan.option || {};
   return [
@@ -1216,10 +1244,13 @@ async function runLiveRecommendationScan(env) {
   const maxPerDay = 10;
   let evaluated = 0, qualified = 0, sent = 0;
   const reasons = {};
-  const planResults = await Promise.all(SYMBOLS.map(async symbol => ({
-    symbol,
-    result: await measured(env, "live_scan_plans", () => getOfficialPlans(env, symbol), { symbol })
-  })));
+  const planResults = await Promise.all(SYMBOLS.map(async symbol => {
+    const [result,crossover] = await Promise.all([
+      measured(env, "live_scan_plans", () => getOfficialPlans(env, symbol), { symbol }),
+      measured(env, "live_scan_crossovers", () => getCachedCrossoverReport(env,symbol), { symbol })
+    ]);
+    return { symbol, result, crossover: crossover.status==="fulfilled"?crossover.value:null };
+  }));
   for (const item of planResults) {
     const symbol = item.symbol;
     const result = item.result;
@@ -1228,6 +1259,12 @@ async function runLiveRecommendationScan(env) {
     for (const plan of plans) {
       evaluated++;
       const check = midsAlertQualifies(plan);
+      if (check.ok) {
+        const crossoverGate = checkCrossoverGate(item.crossover,plan);
+        if (!crossoverGate.ok) check.reasons.unshift(crossoverGate.reason);
+        else check.reasons.push(crossoverGate.reason);
+        check.ok = crossoverGate.ok;
+      }
       if (!check.ok) {
         const key = check.reasons[0] || "Unknown filter";
         reasons[key] = (reasons[key] || 0) + 1;
