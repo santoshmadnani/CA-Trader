@@ -1082,7 +1082,7 @@ async function buildSymbolReport(env, symbol, label) {
     "<b>3. Technical indicators and chart patterns (" + escapeHtml(timeframe) + ")</b>\n" + technicalBlock,
     "<b>4. Moving-average crossover research · Six timeframes</b>\n" + crossoverBlock,
     "<b>5. Derivatives and option-chain context</b>\n" + optionBlock,
-    "<b>6. Official trade plans and opening confirmation</b>\n" + planBlocks,
+    "<b>6. Official trade plans and opening confirmation</b>\n" + planBlocks + "\n\n" + crossoverDecisionContext,
     "<b>7. Global market context</b>\n" + (globalLines.join(" · ") || "No global quotes returned by the connected feed.") +
       "\n\nGIFT Nifty is shown only when supplied by the feed; otherwise it remains unavailable.",
     "<b>8. News and catalysts</b>\n" + newsLines,
