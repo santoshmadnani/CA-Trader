@@ -13,7 +13,7 @@ const json = (data, status = 200) => new Response(JSON.stringify(data), {
   status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }
 });
 const safe = (v) => v === undefined || v === null || v === "" ? null : v;
-const MIDS_VERSION = "2026-12-07-live-levels-1";
+const MIDS_VERSION = "2026-12-07-structure-decision-2";
 const DIAGNOSTIC_TTL = 60 * 60 * 24 * 14;
 
 async function recordDiagnostic(env, fields = {}) {
