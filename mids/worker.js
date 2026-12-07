@@ -817,7 +817,24 @@ function planBasis(plan) {
   if (conf?.notes?.length) bits.push(conf.notes.slice(0, 2).join("; "));
   return bits.join(" | ") || "No additional rationale returned by the official plan engine.";
 }
-function planReportBlock(plan, preMarketBias = null) {
+function crossoverPlanContext(plan, report) {
+  const horizon=String(plan?.horizon||plan?.label||"").toLowerCase();
+  const tfRaw=String(plan?.timeframe||"").toLowerCase();
+  const executionTf=tfRaw.includes("3")?"3m":tfRaw.includes("5")?"5m":tfRaw.includes("10")?"10m":tfRaw.includes("15")?"15m":tfRaw.includes("30")?"30m":tfRaw.includes("60")||tfRaw.includes("1h")?"1H":horizon.includes("scalp")?"3m":horizon.includes("swing")?"1H":"5m";
+  const direction=String(plan?.decision||"").toUpperCase()==="BUY"?"Bullish":"Bearish";
+  const study=report?.studies?.[executionTf],hour=report?.studies?.["1H"];
+  const pairBias=x=>{const p=x?.pairs||[];const a=p[0]?.alignment,b=p[1]?.alignment;return a&&a===b?a:"Mixed";};
+  if(!study||!hour||study.candles<50||hour.candles<50)return {status:"unavailable",summary:"Insufficient completed candles for "+executionTf+"/1H confirmation; no crossover-based entry adjustment"};
+  const local=pairBias(study),higher=pairBias(hour);
+  const match=local===direction&&higher===direction;
+  const recent=[...(study.pairs||[])].map(p=>({name:p.pair,alignment:p.alignment,cross:p.latest_cross})).filter(p=>p.cross).sort((a,b)=>Date.parse(b.cross.timestamp)-Date.parse(a.cross.timestamp))[0];
+  const horizonBars=horizon.includes("scalp")?3:horizon.includes("swing")?30:10;
+  const outcomes=study.pairs?.[0]?.outcomes_by_horizon?.[horizonBars];
+  const hist=outcomes?" · "+horizonBars+"-bar SMA7/20 history "+outcomes.positive_pct+"% positive (n="+outcomes.sample+"), median "+signedText(outcomes.median_return_pct,2)+"%":"";
+  const crossText=recent?" · latest "+recent.name+" "+recent.cross.direction+" "+dateTimeIST(recent.cross.timestamp):" · no retained recent crossover";
+  return {status:match?"aligned":"conflict",summary:executionTf+" "+local+"; 1H "+higher+crossText+hist+(match?" · aligned":" · conflict: wait; do not chase")};
+}
+function planReportBlock(plan, preMarketBias = null, crossoverReport = null) {
   const horizon = String(plan?.label || plan?.horizon || "Plan");
   const tf = plan?.timeframe || "N/A";
   const decisionRaw = String(plan?.decision || "NO_TRADE").toUpperCase();
@@ -861,7 +878,7 @@ function planReportBlock(plan, preMarketBias = null) {
   const edgeLabel = plan?.edge?.grade || "UNPROVEN";
   return [
     "<b>" + escapeHtml(horizon) + " · " + escapeHtml(tf) + "</b>",
-    "Recommendation: <b>" + escapeHtml(recommendation) + "</b>" + (expired ? " · expired" : ""),
+    "Recommendation: <b>" + escapeHtml(recommendation) + "</b>" + (expired ? " · expired" : ""),\n    "Crossover confluence: " + escapeHtml(crossover.summary),
     "Entry: " + escapeHtml(entry) + (option ? " · " + escapeHtml(contract) + " · premium LTP " + money(option.ltp) : ""),
     "Target 1: " + escapeHtml(t1) + " · Target 2: " + escapeHtml(t2) + " · Target 3: N/A (engine supplies T1/T2 only)",
     "Stop loss: " + escapeHtml(sl) + (plan?.valid_until && liveSide ? " · valid till " + escapeHtml(dateTimeIST(plan.valid_until)) : ""),
@@ -919,6 +936,15 @@ function formatTechnicalPack(pack) {
   return blocks.join("\n\n");
 }
 
+function nseSessionPhase(date = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: IST, weekday:"short", hour:"2-digit", minute:"2-digit", hourCycle:"h23" }).formatToParts(date);
+  const get = t => parts.find(p=>p.type===t)?.value;
+  const mins=Number(get("hour"))*60+Number(get("minute"));
+  if(!["Mon","Tue","Wed","Thu","Fri"].includes(get("weekday")))return "closed";
+  if(mins>=9*60 && mins<9*60+15)return "pre-open auction";
+  if(mins>=9*60+15 && mins<15*60+30)return "regular session";
+  return "closed";
+}
 function isRegularNseSessionTime(date = new Date()) {
   const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: IST, weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
@@ -935,10 +961,12 @@ async function buildSymbolReport(env, symbol, label) {
   const reportStarted = Date.now();
   const sessionResult = await measured(env, "market_session", () => getMarketSession(env, "NSE_EQ"), { symbol: s });
   const sessionData = sessionResult.status === "fulfilled" ? sessionResult.value : null;
-  // A report is live only when the authoritative exchange calendar and IST clock agree.
-  const liveMode = sessionData?.active === true && isRegularNseSessionTime();
-  const preMarketMode = !liveMode;
-  const timeframe = liveMode ? "5m" : "1D";
+  // Separate pre-open auction from overnight pre-market and regular trading.
+  const sessionPhase = nseSessionPhase();
+  const liveMode = sessionData?.active === true && sessionPhase === "regular session";
+  const preOpenMode = sessionPhase === "pre-open auction";
+  const preMarketMode = !liveMode && !preOpenMode;
+  const timeframe = liveMode ? "5m" : preOpenMode ? "1m" : "1D";
   const stageTasks = [
     ["quote", () => getQuote(env, s)],
     ["official_trade_plans", () => getOfficialPlans(env, s)],
@@ -946,9 +974,9 @@ async function buildSymbolReport(env, symbol, label) {
     ["multi_timeframe_crossovers", () => buildMultiTimeframeCrossoverReport(env, s)],
     ["news", () => getNews(env, s, 40)],
     ["technical_pack_" + timeframe, () => getTechnicalPack(env, s, timeframe)],
-    ["pre_market_forecast", () => preMarketMode ? getPreMarketData(env, s) : Promise.resolve(null)],
+    ["pre_market_forecast", () => !liveMode ? getPreMarketData(env, s) : Promise.resolve(null)],
     ["global_market_context", () => preMarketMode ? Promise.resolve(null) : caAction(env, "global_prices", s, {}, 25000)],
-    ["live_option_chain", () => liveMode ? getOptionChain(env, s) : Promise.resolve(null)]
+    ["live_option_chain", () => liveMode || preOpenMode ? getOptionChain(env, s) : Promise.resolve(null)]
   ];
   const stageResults = await Promise.all(stageTasks.map(([name, task]) => measured(env, name, task, { symbol: s })));
   const getStage = name => stageResults[stageTasks.findIndex(x => x[0] === name)];
@@ -995,7 +1023,7 @@ async function buildSymbolReport(env, symbol, label) {
     ? "News unavailable: " + escapeHtml(newsResult.reason?.message || "source error")
     : "No material news events were returned by the source.");
   const planBlocks = plans.length
-    ? plans.map(p => planReportBlock(p, preMarketMode ? preMarketBias : null)).join("\n\n")
+    ? plans.map(p => planReportBlock(p, preMarketMode ? preMarketBias : null, crossoverReport)).join("\n\n")
     : (planResult.status === "rejected"
       ? "Official trade plans unavailable: " + escapeHtml(planResult.reason?.message || "source error")
       : "The official engine returned no trade-plan rows. Treat this as no confirmed setup, not as a directional signal.");
@@ -1010,7 +1038,7 @@ async function buildSymbolReport(env, symbol, label) {
 
   const marketData = {
     symbol: s, generated_at: new Date().toISOString(), session: sessionData,
-    mode: liveMode ? "live" : "pre-market / closed",
+    mode: liveMode ? "live" : preOpenMode ? "pre-open auction" : "pre-market / closed",
     quote, quote_freshness: freshness(qAsOf), daily_metrics: metrics,
     pre_market: preMarketData, technical_pack: technicalPack, multi_timeframe_crossovers: crossoverReport,
     live_option_chain: optionData, global_market_context: globalData, official_plans: plans, news
@@ -1096,7 +1124,7 @@ async function buildSymbolReport(env, symbol, label) {
   const message = sections.join("\n\n");
   await recordDiagnostic(env, {
     type: "report", stage: "build", ok: true, symbol: s,
-    mode: liveMode ? "live" : "pre-market / closed", duration_ms: Date.now() - reportStarted,
+    mode: liveMode ? "live" : preOpenMode ? "pre-open auction" : "pre-market / closed", duration_ms: Date.now() - reportStarted,
     message_characters: message.length, plans: plans.length, quote_ok: !!quote,
     technical_ok: !!technicalPack?.available, news_count: news.length
   });
