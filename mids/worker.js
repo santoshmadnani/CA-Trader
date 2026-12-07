@@ -1028,7 +1028,7 @@ async function buildSymbolReport(env, symbol, label) {
     ["multi_timeframe_crossovers", () => buildMultiTimeframeCrossoverReport(env, s)],
     ["news", () => getNews(env, s, 40)],
     ["technical_pack_" + timeframe, () => getTechnicalPack(env, s, timeframe)],
-    ["pre_market_forecast", () => !liveMode ? getPreMarketData(env, s) : Promise.resolve(null)],
+    ["pre_market_forecast", () => !liveMode && !preOpenMode ? getPreMarketData(env, s) : Promise.resolve(null)],
     ["global_market_context", () => preMarketMode ? Promise.resolve(null) : caAction(env, "global_prices", s, {}, 25000)],
     ["live_option_chain", () => liveMode || preOpenMode ? getOptionChain(env, s) : Promise.resolve(null)]
   ];
@@ -1104,13 +1104,13 @@ async function buildSymbolReport(env, symbol, label) {
     symbol: s, generated_at: new Date().toISOString(), session: sessionData,
     mode: liveMode ? "live" : preOpenMode ? "pre-open auction" : "pre-market / closed",
     opening_context: auctionGap, quote, quote_freshness: freshness(qAsOf), daily_metrics: metrics,
-    pre_market: preMarketData, technical_pack: technicalPack, multi_timeframe_crossovers: crossoverReport,
+    pre_market: preOpenMode ? null : preMarketData, technical_pack: technicalPack, multi_timeframe_crossovers: crossoverReport,
     live_option_chain: optionData, global_market_context: globalData, official_plans: plans, news
   };
   const [aiSummaryResult, agentDeskResult] = await Promise.all([
     measured(env, "gemini_market_summary", () => geminiSummary(env,
       "You are MIDS chief market strategist for an Indian index options buyer. Write 5-7 concise sentences using only the JSON facts. " +
-      "Use the six-timeframe historical crossover study as a required input. Compare fresh crossover direction, alignment and 10-bar event-study results; do not infer a crossover when none is reported. " +
+      "Use the six-timeframe historical crossover study as a required input. Compare fresh crossover direction, alignment and event-study results for the plan horizon; do not infer a crossover when none is reported. Every scalp/intraday/swing plan must consider all six frames and its execution frame. Use qualifying historical MFE/MAE only as a clearly labelled underlying target/adverse reference, never as an option-premium quote. If mode is pre-open auction, ignore overnight gap forecasts and analyse only the fresh indicative auction gap, clearly stating it is not the confirmed 9:15 open. If mode is live, use the observed opening gap, live VWAP and completed opening-range candles; never present pre-market gap probabilities as current live direction. " +
       "Cover trend across timeframes, price action, moving averages/crossovers, momentum, volatility regime, support/resistance, chart/candlestick patterns, " +
       "option-chain/IV/OI where available, macro/news and the official plan/backtest. Then state bullish, base and bearish scenarios with only sourced trigger/invalidation levels, " +
       "what would change the bias, and explicit no-trade conditions. " +
