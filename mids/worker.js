@@ -1454,7 +1454,10 @@ async function runLiveLevelsUpdate(env) {
       history: h.status === "fulfilled" ? h.value : null,
       plans: p.status === "fulfilled" ? p.value : null };
   }));
-  const blocks = await Promise.all(results.map(async x => {\n    try { return buildLevelsMessage(x.symbol, x.quote, x.history, x.plans, await buildMultiTimeframeCrossoverReport(env, x.symbol)); }\n    catch { return buildLevelsMessage(x.symbol, x.quote, x.history, x.plans, null); }\n  }));
+  const blocks = await Promise.all(results.map(async x => {
+    try { return buildLevelsMessage(x.symbol, x.quote, x.history, x.plans, await buildMultiTimeframeCrossoverReport(env, x.symbol)); }
+    catch { return buildLevelsMessage(x.symbol, x.quote, x.history, x.plans, null); }
+  }));
   await telegram(env, chatId, "🔄 <b>MIDS LIVE LEVELS UPDATE</b> · " +
     escapeHtml(dateTimeIST(new Date().toISOString())) + "\n\n" + blocks.join("\n\n"));
   await recordDiagnostic(env, { type: "live_levels", ok: true, symbols: results.length,
