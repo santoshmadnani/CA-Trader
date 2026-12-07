@@ -1161,12 +1161,12 @@ async function buildSymbolReport(env, symbol, label) {
   }).join("\n\n") : (newsResult.status === "rejected"
     ? "News unavailable: " + escapeHtml(newsResult.reason?.message || "source error")
     : "No material news events were returned by the source.");
+  crossoverReport.market_decision = assessMarketDecision(quote, crossoverReport, metrics);
   const planBlocks = plans.length
     ? plans.map(p => planReportBlock(p, preMarketMode ? preMarketBias : null, crossoverReport)).join("\n\n")
     : (planResult.status === "rejected"
       ? "Official trade plans unavailable: " + escapeHtml(planResult.reason?.message || "source error")
       : "The official engine returned no trade-plan rows. Treat this as no confirmed setup, not as a directional signal.");
-  crossoverReport.market_decision = assessMarketDecision(quote, crossoverReport, metrics);
   const crossoverSummary = crossoverConsensus(crossoverReport);
   const crossoverDecisionContext = "Six-timeframe SMA 7/20 and SMA 7/50 consensus: " +
     crossoverSummary.votes.Bullish + " bullish, " + crossoverSummary.votes.Bearish + " bearish, " +
@@ -1249,7 +1249,7 @@ async function buildSymbolReport(env, symbol, label) {
     preMarketMode ? preMarketBlock : null,
     openingContextBlock,
     "<b>1. Market price</b>\n" + quoteBlock,
-    "<b>2. Market structure and daily levels</b>\n" + dailyLines,
+    "<b>2. Market structure and daily levels</b>\n" + dailyLines + "\n\n<b>Live decision: " + escapeHtml(crossoverReport.market_decision.state) + "</b>\n" + escapeHtml(crossoverReport.market_decision.reason) + "\nBullish trigger: " + money(crossoverReport.market_decision.bullish_trigger) + " · Bearish trigger: " + money(crossoverReport.market_decision.bearish_trigger) + "\nInvalidation: bullish " + money(crossoverReport.market_decision.bullish_invalidation) + " · bearish " + money(crossoverReport.market_decision.bearish_invalidation),
     "<b>3. Technical indicators and chart patterns (" + escapeHtml(timeframe) + ")</b>\n" + technicalBlock,
     "<b>4. Moving-average crossover research · Six timeframes</b>\n" + crossoverBlock,
     "<b>5. Derivatives and option-chain context</b>\n" + optionBlock,
@@ -1817,7 +1817,8 @@ async function handleTelegram(env, update) {
     if (!SYMBOLS.includes(s)) { await telegram(env, chatId, "Supported indices: " + SYMBOLS.join(", ")); return; }
     try {
       const [q, h, p] = await Promise.all([getQuote(env, s), getDailyHistory(env, s), getOfficialPlans(env, s)]);
-      await telegram(env, chatId, buildLevelsMessage(s, q, h, p));
+      const cross = await buildMultiTimeframeCrossoverReport(env, s).catch(() => null);
+      await telegram(env, chatId, buildLevelsMessage(s, q, h, p, cross));
     } catch (e) { await telegram(env, chatId, "⚠️ Levels unavailable: " + escapeHtml(e.message)); }
     return;
   }
