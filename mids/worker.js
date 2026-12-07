@@ -378,15 +378,84 @@ async function telegramPhoto(env, chatId, pngBytes, caption = "MIDS market snaps
   return d;
 }
 
+function buildTelegramExecutiveBrief(report) {
+  const d=report?.marketData||{},symbol=d.symbol||report?.symbol||"INDEX",q=d.quote||{},m=d.daily_metrics||{};
+  const lines=["📊 <b>MIDS "+escapeHtml(symbol)+" — Unified market briefing</b>",
+    escapeHtml(dateTimeIST(d.generated_at))+" · "+escapeHtml(d.mode||"session state unavailable")];
+  const ltp=num(q.ltp),prev=num(q.previous_close),chg=ltp!==null&&prev!==null?ltp-prev:num(q.change);
+  const pct=ltp!==null&&prev?chg/prev*100:num(q.change_pct);
+  lines.push("<b>Price:</b> "+money(ltp)+" · "+(chg===null?"Change unavailable":signedText(chg,2)+" ("+signedText(pct,2)+"%)")+" · "+(q.as_of?dateTimeIST(q.as_of):"quote timestamp unavailable"));
+  if(d.mode==="pre-open auction"&&ltp!==null&&prev!==null&&prev>0){
+    const gap=(ltp/prev-1)*100;
+    lines.push("<b>Pre-open gap indication:</b> "+(gap>0?"GAP UP":gap<0?"GAP DOWN":"FLAT")+" "+signedText(gap,2)+"% ("+signedText(chg,2)+" pts) · indicative auction price, not a confirmed opening print");
+  } else if(d.mode==="live"&&ltp!==null&&prev!==null){
+    const gap=(ltp/prev-1)*100;
+    lines.push("<b>Opening gap:</b> observed "+(gap>0?"GAP UP":gap<0?"GAP DOWN":"FLAT")+" "+signedText(gap,2)+"% vs previous close · use live VWAP and opening range from here; ignore stale pre-market gap forecast");
+  }
+  const consensus=crossoverConsensus(d.multi_timeframe_crossovers);
+  const tfs=["3m","5m","10m","15m","30m","1H"];
+  const matrix=tfs.map(tf=>{
+    const st=d.multi_timeframe_crossovers?.studies?.[tf],p=st?.pairs||[];
+    const bias=p[0]?.alignment===p[1]?.alignment?p[0]?.alignment:"Mixed";
+    const ev=p[0]?.latest_cross;
+    const outcome=p[0]?.outcomes_by_horizon?.[tf==="3m"?3:tf==="5m"?5:tf==="10m"?10:tf==="15m"?15:tf==="30m"?30:60];
+    return tf+" "+(st?.candles>=50?bias:"Insufficient")+(ev?" · "+ev.direction+" "+dateTimeIST(ev.timestamp):"")+(outcome?" · "+outcome.positive_pct+"% positive n="+outcome.sample:"");
+  }).join("\n");
+  lines.push("<b>Moving-average crossover map</b>\n"+matrix);
+  const plans=Array.isArray(d.official_plans)?d.official_plans:[];
+  lines.push("<b>Trade plans — crossover-adjusted</b>");
+  if(!plans.length)lines.push("Official plan engine returned no actionable plan. No trade until confirmed.");
+  for(const p of plans.slice(0,3)){
+    const cx=crossoverPlanContext(p,d.multi_timeframe_crossovers);
+    const decision=String(p.decision||"NO_TRADE").toUpperCase();
+    const side=decision==="BUY"?"BUY CALL":decision==="SELL"?"BUY PUT":"NO TRADE";
+    const blocked=cx.status==="conflict";
+    const opt=p.option||{};
+    lines.push("<b>"+escapeHtml(humanizeField(p.horizon||p.label||"Plan"))+" ("+escapeHtml(p.timeframe||"TF")+"):</b> "+(blocked?"WAIT — crossover conflict":side)+" · "+escapeHtml(cx.summary));
+    if(!blocked&&["BUY","SELL"].includes(decision)&&p.available!==false&&!p.expired){
+      lines.push("Underlying entry "+money(p.entry_low)+"–"+money(p.entry_high)+" · SL "+money(p.stop_loss)+" · T1 "+money(p.target_1)+" · T2 "+money(p.target_2));
+      lines.push(opt.symbol?"Option "+escapeHtml(opt.symbol)+" · LTP "+money(opt.ltp)+" · premium entry "+money(opt.entry_low)+"–"+money(opt.entry_high)+" · SL "+money(opt.stop_loss)+" · T1 "+money(opt.target_1)+" · T2 "+money(opt.target_2):"No verified option premium levels; no executable options entry.");
+    } else if(blocked) lines.push("Do not use the official entry/targets while the crossover conflict persists; wait for the execution timeframe and 1H to realign.");
+  }
+  lines.push("<b>Key levels:</b> R1 "+money(m.r1)+" · R2 "+money(m.r2)+" · S1 "+money(m.s1)+" · S2 "+money(m.s2)+" · Daily RSI "+numberText(m.rsi14,1));
+  const chain=d.live_option_chain;
+  if(chain)lines.push("<b>Derivatives:</b> "+["expiry","pcr","max_pain","atm_strike"].filter(k=>chain[k]!==undefined&&chain[k]!==null).map(k=>humanizeField(k)+" "+chain[k]).join(" · "));
+  else lines.push("<b>Derivatives:</b> Live option-chain metrics unavailable for this report; no PCR/OI inference.");
+  const globals=d.global_market_context?.items||[];
+  if(globals.length)lines.push("<b>Global context:</b> "+globals.slice(0,4).map(x=>x.name+" "+numberText(x.price)+" ("+signedText(x.change_pct,2)+"%)").join(" · "));
+  const news=Array.isArray(d.news)?d.news.slice(0,2):[];
+  if(news.length)lines.push("<b>News:</b> "+news.map(x=>escapeHtml(x.headline||x.title||x.event||"Market event")).join(" · "));
+  const ai=String(d.strategist_summary||"").trim();
+  if(ai)lines.push("<b>Strategist:</b> "+escapeHtml(ai.slice(0,620)));
+  lines.push("<i>Crossovers are used as a confirmation/veto, not as permission to invent fills. Entry, stop and targets remain the verified official engine levels; a conflicting crossover means WAIT. Historical results are not guarantees. Options buying only; manual execution only.</i>");
+  let out=lines.join("\n\n");
+  if(out.length>3900){
+    while(out.length>3900&&lines.length>8){const idx=lines.findIndex(x=>x.startsWith("<b>Global context:")||x.startsWith("<b>News:"));if(idx>=0)lines.splice(idx,1);else break;out=lines.join("\n\n");}
+  }
+  if(out.length>3900)out=out.slice(0,3850)+"\n\n<i>Remaining detail is in the attached summary infographic.</i>";
+  return out;
+}
+async function telegramSingle(env,chatId,message) {
+  if(message.length>4096)throw new Error("Unified MIDS report exceeds Telegram's 4096-character single-message limit.");
+  const r=await fetch("https://api.telegram.org/bot"+env.TELEGRAM_BOT_TOKEN+"/sendMessage",{
+    method:"POST",headers:{"content-type":"application/json"},
+    body:JSON.stringify({chat_id:chatId,text:message,parse_mode:"HTML",disable_web_page_preview:true}),
+    signal:AbortSignal.timeout(20000)
+  });
+  const d=await r.json();
+  await recordDiagnostic(env,{type:"telegram",stage:"unified_report",ok:!!(r.ok&&d.ok),characters:message.length,chunks:1,error:d.description||null});
+  if(!r.ok||!d.ok)throw new Error(d.description||"Unified Telegram report delivery failed");
+  return d;
+}
 async function sendReport(env, chatId, report, caption = "MIDS market snapshot") {
-  await telegram(env, chatId, report.message);
+  report.telegram_message = buildTelegramExecutiveBrief(report);
+  await telegramSingle(env, chatId, report.telegram_message);
   try {
     await telegramPhoto(env, chatId, report.imageBytes, caption);
     report.image_sent = true;
   } catch (error) {
     report.image_sent = false;
     await recordDiagnostic(env, { type: "image", stage: "delivery", ok: false, error: String(error?.message || error).slice(0, 400) });
-    await telegram(env, chatId, "⚠️ Summary image could not be delivered. The report text was sent; image failure has been logged.");
   }
   return report;
 }
@@ -1736,4 +1805,4 @@ export default {
   }
 };
 
-export { splitTelegramChunks, humanizeField, midsAlertQualifies, createSummaryImage, assessReportQuality, aggregateMinuteCandles, crossoverStudy, crossoverConsensus, formatCrossoverStudies, checkCrossoverGate };
+export { splitTelegramChunks, humanizeField, midsAlertQualifies, createSummaryImage, assessReportQuality, aggregateMinuteCandles, crossoverStudy, crossoverConsensus, formatCrossoverStudies, checkCrossoverGate, crossoverPlanContext, buildTelegramExecutiveBrief, nseSessionPhase };
