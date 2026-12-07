@@ -195,3 +195,37 @@ test("all six timeframe crossovers influence plan direction and historical targe
 test("09:07 IST is treated as pre-open auction, not a completed opening print", () => {
   assert.equal(mids.nseSessionPhase(new Date("2026-12-07T03:37:00.000Z")),"pre-open auction");
 });
+
+
+test("market decision stays NO TRADE without completed-candle and timeframe confirmation", () => {
+  const studies={};
+  for(const tf of ["3m","5m","10m","15m","30m","1H"]) studies[tf]={pairs:[
+    {pair:"SMA 7/20",alignment:"Bullish"},{pair:"SMA 7/50",alignment:"Mixed"}
+  ]};
+  const result=mids.assessMarketDecision({ltp:25810},{studies,structure:{
+    "15m":{last_close:25810,nearest_resistance:25800,nearest_support:25700,pattern_bias:"POSSIBLE_CONVERGING_TRIANGLE"},
+    "1H":{}
+  }},{});
+  assert.equal(result.state,"NO TRADE");
+  assert.match(result.reason,/No confirmed breakout or breakdown/);
+});
+
+test("market decision marks a confirmed breakout as retest-required, never as an instant BUY", () => {
+  const studies={};
+  for(const tf of ["3m","5m","10m","15m","30m","1H"]) studies[tf]={pairs:[
+    {pair:"SMA 7/20",alignment:"Bullish"},{pair:"SMA 7/50",alignment:"Bullish"}
+  ]};
+  const result=mids.assessMarketDecision({ltp:25820},{studies,structure:{
+    "15m":{last_close:25815,nearest_resistance:25800,nearest_support:25720,pattern_bias:"VOLATILITY_COMPRESSION"},
+    "1H":{}
+  }},{});
+  assert.equal(result.state,"BREAKOUT CONFIRMED — RETEST REQUIRED");
+  assert.equal(result.bullish_trigger,25800);
+  assert.equal(result.bullish_invalidation,25720);
+});
+
+test("quote freshness display is human-readable and explicitly not tick verification", () => {
+  const label=mids.freshnessLabel(new Date().toISOString());
+  assert.match(label,/Recent timestamp/);
+  assert.match(label,/not tick verification/);
+});
