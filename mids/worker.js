@@ -407,6 +407,132 @@ async function getDailyHistory(env, symbol) {
   return caRequest(env, "/api/mcp/historical/" + encodeURIComponent(s) + "?timeframe=1D&days=120");
 }
 
+async function getHistoricalCandles(env, symbol, timeframe, days) {
+  const s = String(symbol || "").toUpperCase();
+  if (!SYMBOLS.includes(s)) throw new Error("Unsupported index symbol: " + s);
+  const params = new URLSearchParams({ timeframe, days: String(days) });
+  const data = await caRequest(env, "/api/mcp/historical/" + encodeURIComponent(s) + "?" + params.toString(), {}, 45000);
+  const candles = Array.isArray(data?.candles) ? data.candles : [];
+  if (!candles.length) throw new Error("No historical " + timeframe + " candles returned");
+  return candles.map(c => ({
+    timestamp: c.timestamp || (c.date ? c.date + "T09:15:00+05:30" : null),
+    open: num(c.open), high: num(c.high), low: num(c.low), close: num(c.close), volume: num(c.volume) || 0
+  })).filter(c => c.timestamp && [c.open,c.high,c.low,c.close].every(v => v !== null))
+    .sort((a,b) => Date.parse(a.timestamp)-Date.parse(b.timestamp));
+}
+
+function istParts(timestamp) {
+  const d = new Date(timestamp);
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: IST, year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hourCycle:"h23" }).formatToParts(d);
+  const o = Object.fromEntries(parts.map(p => [p.type,p.value]));
+  return { day:o.year+"-"+o.month+"-"+o.day, minute:Number(o.hour)*60+Number(o.minute) };
+}
+
+function aggregateMinuteCandles(candles, interval) {
+  const grouped = new Map();
+  for (const c of candles) {
+    const p = istParts(c.timestamp);
+    if (p.minute < 555 || p.minute >= 930) continue;
+    const bucket = Math.floor((p.minute - 555) / interval);
+    const key = p.day + ":" + bucket;
+    const row = grouped.get(key);
+    if (!row) grouped.set(key, { timestamp:c.timestamp, open:c.open, high:c.high, low:c.low, close:c.close, volume:c.volume || 0, _day:p.day, _bucket:bucket });
+    else { row.high=Math.max(row.high,c.high); row.low=Math.min(row.low,c.low); row.close=c.close; row.volume+=c.volume||0; }
+  }
+  return [...grouped.values()].sort((a,b)=>Date.parse(a.timestamp)-Date.parse(b.timestamp))
+    .filter(c => {
+      const p=istParts(c.timestamp);
+      const endMinute=555+(c._bucket+1)*interval;
+      return p.day < todayIST() || endMinute <= new Date().toLocaleString("en-GB",{timeZone:IST,hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).split(":").map(Number).reduce((h,m)=>h*60+m,0);
+    }).map(({_day,_bucket,...c})=>c);
+}
+
+function smaSeries(values, period) {
+  const out=Array(values.length).fill(null); let sum=0;
+  for(let i=0;i<values.length;i++){sum+=values[i];if(i>=period)sum-=values[i-period];if(i>=period-1)out[i]=sum/period;}
+  return out;
+}
+function emaSeries(values, period) {
+  const out=[]; const k=2/(period+1); let v=values[0] ?? 0;
+  for(let i=0;i<values.length;i++){v=i===0?values[i]:values[i]*k+v*(1-k);out.push(v);}
+  return out;
+}
+function crossoverAt(fast, slow, i) {
+  if(i<1||fast[i-1]===null||slow[i-1]===null||fast[i]===null||slow[i]===null)return null;
+  if(fast[i-1]<=slow[i-1]&&fast[i]>slow[i])return "Bullish";
+  if(fast[i-1]>=slow[i-1]&&fast[i]<slow[i])return "Bearish";
+  return null;
+}
+function crossoverStudy(candles, timeframe) {
+  const rows=candles||[], closes=rows.map(c=>c.close), highs=rows.map(c=>c.high), lows=rows.map(c=>c.low);
+  const series={
+    "SMA 7":smaSeries(closes,7),"SMA 20":smaSeries(closes,20),"SMA 50":smaSeries(closes,50),
+    "EMA 9":emaSeries(closes,9),"EMA 21":emaSeries(closes,21),"EMA 50":emaSeries(closes,50),"EMA 200":emaSeries(closes,200)
+  };
+  const pairs=[["SMA 7/20","SMA 7","SMA 20"],["SMA 7/50","SMA 7","SMA 50"],["EMA 9/21","EMA 9","EMA 21"],["EMA 9/50","EMA 9","EMA 50"]];
+  const latest=rows.length-1, results=[];
+  for(const [name,a,b] of pairs){
+    const fast=series[a],slow=series[b],events=[];
+    for(let i=1;i<rows.length-1;i++){
+      const direction=crossoverAt(fast,slow,i); if(!direction)continue;
+      const future=rows.slice(i+1,Math.min(rows.length,i+61));
+      const entry=rows[i].close, sign=direction==="Bullish"?1:-1;
+      const outcomes={};
+      for(const horizon of [3,5,10,15,30,60]){
+        if(future.length<horizon){outcomes[horizon]={available:false};continue;}
+        const slice=future.slice(0,horizon);
+        const terminal=slice[horizon-1].close;
+        const mfe=Math.max(...slice.map(c=>sign>0?c.high-entry:entry-c.low));
+        const mae=Math.max(...slice.map(c=>sign>0?entry-c.low:c.high-entry));
+        outcomes[horizon]={return_pct:+((terminal-entry)/entry*100*sign).toFixed(3),mfe_points:+mfe.toFixed(2),mae_points:+mae.toFixed(2)};
+      }
+      events.push({timestamp:rows[i].timestamp,direction,entry:+entry.toFixed(2),outcomes});
+    }
+    const valid=events.filter(e=>e.outcomes[10]?.available!==false&&e.outcomes[10]?.return_pct!==undefined);
+    const latestCross=[...events].reverse().find(e=>true)||null;
+    const currentFast=fast[latest],currentSlow=slow[latest];
+    results.push({
+      pair:name,fast:+(currentFast??0).toFixed(2),slow:+(currentSlow??0).toFixed(2),
+      alignment:currentFast===null||currentSlow===null?"Insufficient history":currentFast>currentSlow?"Bullish":"Bearish",
+      latest_cross:latestCross?{timestamp:latestCross.timestamp,direction:latestCross.direction,entry:latestCross.entry}:null,
+      events:events.length,
+      outcomes_10_bars:valid.length?{
+        sample:valid.length,
+        win_rate_pct:+(valid.filter(e=>e.outcomes[10].return_pct>0).length/valid.length*100).toFixed(1),
+        median_return_pct:+([...valid].map(e=>e.outcomes[10].return_pct).sort((a,b)=>a-b)[Math.floor(valid.length/2)]).toFixed(3),
+        median_mfe_points:+([...valid].map(e=>e.outcomes[10].mfe_points).sort((a,b)=>a-b)[Math.floor(valid.length/2)]).toFixed(2),
+        median_mae_points:+([...valid].map(e=>e.outcomes[10].mae_points).sort((a,b)=>a-b)[Math.floor(valid.length/2)]).toFixed(2)
+      }:null,
+      recent_events:events.slice(-5)
+    });
+  }
+  const current={};
+  for(const key of Object.keys(series)){const v=series[key][latest];current[key]=v===null||v===undefined?null:+v.toFixed(2);}
+  return {timeframe,candles:rows.length,last_candle:rows[latest]?.timestamp||null,latest_close:rows[latest]?.close??null,current_averages:current,pairs:results};
+}
+
+async function buildMultiTimeframeCrossoverReport(env,symbol) {
+  const tasks=[
+    ["1m_base",()=>getHistoricalCandles(env,symbol,"1m",30)],
+    ["5m",()=>getHistoricalCandles(env,symbol,"5m",90)],
+    ["15m",()=>getHistoricalCandles(env,symbol,"15m",180)],
+    ["1H",()=>getHistoricalCandles(env,symbol,"60m",365)]
+  ];
+  const results=await Promise.all(tasks.map(async ([name,fn])=>{try{return {name,ok:true,data:await fn()};}catch(e){return {name,ok:false,error:String(e?.message||e)};}}));
+  const base=results.find(x=>x.name==="1m_base");
+  const map={
+    "3m":base?.ok?aggregateMinuteCandles(base.data,3):[],
+    "10m":base?.ok?aggregateMinuteCandles(base.data,10):[],
+    "30m":base?.ok?aggregateMinuteCandles(base.data,30):[],
+    "5m":results.find(x=>x.name==="5m")?.data||[],
+    "15m":results.find(x=>x.name==="15m")?.data||[],
+    "1H":results.find(x=>x.name==="1H")?.data||[]
+  };
+  const studies={};
+  for(const tf of ["3m","5m","10m","15m","30m","1H"])studies[tf]=crossoverStudy(map[tf],tf);
+  return {generated_at:new Date().toISOString(),symbol,source:"Upstox historical OHLCV; 3m/10m/30m aggregated from 1m candles",source_status:results.map(x=>({timeframe:x.name,ok:x.ok,candles:x.data?.length||0,error:x.error||null})),studies};
+}
+
 function escapeHtml(value) {
   return String(value === undefined || value === null ? "" : value)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
