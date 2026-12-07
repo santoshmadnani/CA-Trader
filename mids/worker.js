@@ -1061,6 +1061,7 @@ async function buildSymbolReport(env, symbol, label) {
     ? (preMarketData ? formatPreMarketOutlook(preMarketData, s) :
       "<b>Pre-market forecast</b>\nUnavailable: " + escapeHtml(preMarketResult.reason?.message || "source unavailable") + ". No opening gap or closing level has been guessed.")
     : null;
+  const qAsOf = quote?.as_of || null;
   const auctionFresh=freshness(qAsOf);
   const auctionGap=preOpenMode&&quote&&quote.ltp!==null&&quote.previous_close>0&&auctionFresh.freshness==="RECENT_SOURCE_TIMESTAMP"
     ? {points:+(quote.ltp-quote.previous_close).toFixed(2),pct:+((quote.ltp/quote.previous_close-1)*100).toFixed(2),indicative:quote.ltp}:null;
@@ -1071,7 +1072,6 @@ async function buildSymbolReport(env, symbol, label) {
     : liveMode
       ? "<b>Live session opening context</b>\nOpening gap: "+(quote&&quote.open!==null&&quote.previous_close>0?(quote.open>quote.previous_close?"UP":quote.open<quote.previous_close?"DOWN":"FLAT")+" "+signedText(quote.open-quote.previous_close,2)+" points ("+signedText((quote.open/quote.previous_close-1)*100,2)+"%)":"Opening print unavailable")+". Current price "+money(quote?.ltp)+". Use current VWAP and completed opening-range candles; disregard stale pre-market gap forecasts."
       : null;
-  const qAsOf = quote?.as_of || null;
   const now = new Date().toLocaleString("en-IN", { timeZone: IST, dateStyle: "medium", timeStyle: "short" });
   const newsLines = news.length ? news.map((item, i) => {
     const title = String(item.headline || item.event || item.title || "Untitled").slice(0, 180);
@@ -1311,6 +1311,66 @@ function buildLiveAlertMessage(symbol, plan, reasons) {
     "<b>Passed filters:</b> " + escapeHtml(reasons.join("; ")),
     "<i>High-conviction screening is not a guarantee. Verify the live option quote and spreads before manual execution. MIDS never places orders.</i>"
   ].join("\\n\\n");
+}
+
+function buildLevelsMessage(symbol, quote, history, planData) {
+  const metrics = dailyMetrics(history);
+  const plans = Array.isArray(planData?.plans) ? planData.plans : [];
+  const lines = [
+    "📍 <b>" + escapeHtml(symbol) + " KEY LEVELS</b>",
+    "Spot: " + money(quote?.ltp) + " · Change: " + (quote?.change_pct === null || quote?.change_pct === undefined ? "N/A" : signedText(quote.change_pct, 2) + "%"),
+    "Quote time: " + escapeHtml(dateTimeIST(quote?.as_of)) + " · " + escapeHtml(freshness(quote?.as_of).freshness),
+    "Resistance: R1 " + money(metrics.r1) + " · R2 " + money(metrics.r2) + " · R3 " + money(metrics.r3),
+    "Support: S1 " + money(metrics.s1) + " · S2 " + money(metrics.s2) + " · S3 " + money(metrics.s3),
+    "Daily SMA: 7 " + money(metrics.sma7) + " · 20 " + money(metrics.sma20) + " · 50 " + money(metrics.sma50),
+    "RSI(14): " + (metrics.rsi14 === null ? "N/A" : numberText(metrics.rsi14, 1))
+  ];
+  if (plans.length) {
+    lines.push("<b>Official plan levels</b>");
+    for (const p of plans.slice(0, 4)) {
+      lines.push(escapeHtml(String(p.label || p.horizon || "Plan")) + " · " +
+        escapeHtml(String(p.decision || "NO_TRADE")) + " · Entry " + money(p.entry_low) + "–" + money(p.entry_high) +
+        " · SL " + money(p.stop_loss) + " · T1 " + money(p.target_1) + " · T2 " + money(p.target_2));
+    }
+  } else lines.push("Official trade-plan levels: unavailable / no plan rows.");
+  lines.push("<i>Daily pivots use the previous completed daily candle. Verify freshness and live option premium separately. Options analysis only; manual execution only.</i>");
+  return lines.join("\n");
+}
+
+async function runLiveLevelsUpdate(env) {
+  if (!env.MIDS_KV || !env.TELEGRAM_BOT_TOKEN) {
+    await recordDiagnostic(env, { type: "live_levels", ok: false, reason: "Telegram/KV not configured" });
+    return;
+  }
+  if (!isRegularNseSessionTime()) {
+    await recordDiagnostic(env, { type: "live_levels", ok: true, skipped: "Outside regular NSE session" });
+    return;
+  }
+  const session = await measured(env, "live_levels_market_session", () => getMarketSession(env, "NSE_EQ"));
+  if (session.status !== "fulfilled" || session.value?.active !== true) {
+    await recordDiagnostic(env, { type: "live_levels", ok: true, skipped: "Authoritative NSE session is not active" });
+    return;
+  }
+  const chatId = await env.MIDS_KV.get("telegram_chat_id");
+  if (!chatId) {
+    await recordDiagnostic(env, { type: "live_levels", ok: false, reason: "No Telegram chat registered" });
+    return;
+  }
+  const results = await Promise.all(SYMBOLS.map(async symbol => {
+    const [q, h, p] = await Promise.all([
+      measured(env, "live_levels_quote", () => getQuote(env, symbol), { symbol }),
+      measured(env, "live_levels_daily_history", () => getDailyHistory(env, symbol), { symbol }),
+      measured(env, "live_levels_official_plans", () => getOfficialPlans(env, symbol), { symbol })
+    ]);
+    return { symbol, quote: q.status === "fulfilled" ? q.value : null,
+      history: h.status === "fulfilled" ? h.value : null,
+      plans: p.status === "fulfilled" ? p.value : null };
+  }));
+  const blocks = results.map(x => buildLevelsMessage(x.symbol, x.quote, x.history, x.plans));
+  await telegram(env, chatId, "🔄 <b>MIDS LIVE LEVELS UPDATE</b> · " +
+    escapeHtml(dateTimeIST(new Date().toISOString())) + "\n\n" + blocks.join("\n\n"));
+  await recordDiagnostic(env, { type: "live_levels", ok: true, symbols: results.length,
+    quotes_received: results.filter(x => x.quote).length, timestamp: new Date().toISOString() });
 }
 
 async function runLiveRecommendationScan(env) {
@@ -1564,7 +1624,7 @@ async function handleTelegram(env, update) {
   const c = (cmd || "").toLowerCase().split("@")[0];
   if (c === "/start" || c === "/help") {
     await telegram(env, chatId, "🤖 <b>MIDS — Market Intelligence & Decision System</b>\n\n" +
-      "/quote NIFTY — formatted index quote\n/options NIFTY — option-chain summary\n/setup NIFTY — official trade plan report\n/analysis NIFTY — full research report + summary image\n/selftest NIFTY — independent report and image pipeline test\n/news BANKNIFTY — latest market news\n/setups BANKNIFTY — recorded setup history\n/backtest BANKNIFTY — historical statistics\n/learning — latest Gemini research review\n/diagnostics — recent pipeline logs\n/status — service status\n\n" +
+      "/quote NIFTY — formatted index quote\n/levels NIFTY — key support, resistance, SMA, RSI and official plan levels only\n/options NIFTY — option-chain summary\n/setup NIFTY — official trade plan report\n/analysis NIFTY — full research report + summary image\n/selftest NIFTY — independent report and image pipeline test\n/news BANKNIFTY — latest market news\n/setups BANKNIFTY — recorded setup history\n/backtest BANKNIFTY — historical statistics\n/learning — latest Gemini research review\n/diagnostics — recent pipeline logs\n/status — service status\n\n" +
       "Scheduled reports: 7:30 AM and 8:30 AM IST on NSE trading weekdays only; weekends and exchange holidays are suppressed.\nOptions buying analysis only. Manual execution only; this bot never places orders.");
     return;
   }
@@ -1662,6 +1722,15 @@ async function handleTelegram(env, update) {
         (lines.join("\n\n") || "No material news returned by the source.") +
         "\n\n<i>Check original source and publication time. News sentiment is classification, not a trade signal.</i>");
     } catch(e) { await telegram(env, chatId, "⚠️ News unavailable: " + e.message); }
+    return;
+  }
+  if (c === "/levels") {
+    const s = String(arg || "NIFTY").toUpperCase();
+    if (!SYMBOLS.includes(s)) { await telegram(env, chatId, "Supported indices: " + SYMBOLS.join(", ")); return; }
+    try {
+      const [q, h, p] = await Promise.all([getQuote(env, s), getDailyHistory(env, s), getOfficialPlans(env, s)]);
+      await telegram(env, chatId, buildLevelsMessage(s, q, h, p));
+    } catch (e) { await telegram(env, chatId, "⚠️ Levels unavailable: " + escapeHtml(e.message)); }
     return;
   }
   if (c === "/analysis" || c === "/setup") {
@@ -1775,7 +1844,7 @@ export default {
   },
   async scheduled(event, env, ctx) {
     const cron = event.cron;
-    if (cron === "*/2 3-10 * * 2-6") {
+    if (cron === "*/15 4-10 * * 2-6") {\n      ctx.waitUntil(runLiveLevelsUpdate(env).catch(error =>\n        recordDiagnostic(env, { type:"live_levels", ok:false, error:String(error?.message || error).slice(0,500) })\n      ));\n      return;\n    }\n    if (cron === "*/2 3-10 * * 2-6") {
       ctx.waitUntil(runLiveRecommendationScan(env).catch(error =>
         recordDiagnostic(env, { type:"live_scan", ok:false, error:String(error?.message || error).slice(0,500) })
       ));
@@ -1797,4 +1866,4 @@ export default {
   }
 };
 
-export { splitTelegramChunks, humanizeField, midsAlertQualifies, createSummaryImage, assessReportQuality, aggregateMinuteCandles, crossoverStudy, crossoverConsensus, formatCrossoverStudies, checkCrossoverGate, crossoverPlanContext, planReportBlock, buildTelegramExecutiveBrief, nseSessionPhase };
+export { splitTelegramChunks, humanizeField, midsAlertQualifies, createSummaryImage, assessReportQuality, aggregateMinuteCandles, crossoverStudy, crossoverConsensus, formatCrossoverStudies, checkCrossoverGate, crossoverPlanContext, planReportBlock, buildTelegramExecutiveBrief, nseSessionPhase, buildLevelsMessage };
