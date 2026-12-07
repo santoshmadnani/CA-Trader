@@ -1801,4 +1801,4 @@ export default {
   }
 };
 
-export { splitTelegramChunks, humanizeField, midsAlertQualifies, createSummaryImage, assessReportQuality, aggregateMinuteCandles, crossoverStudy, crossoverConsensus, formatCrossoverStudies, checkCrossoverGate, crossoverPlanContext, buildTelegramExecutiveBrief, nseSessionPhase };
+export { splitTelegramChunks, humanizeField, midsAlertQualifies, createSummaryImage, assessReportQuality, aggregateMinuteCandles, crossoverStudy, crossoverConsensus, formatCrossoverStudies, checkCrossoverGate, crossoverPlanContext, planReportBlock, buildTelegramExecutiveBrief, nseSessionPhase };
