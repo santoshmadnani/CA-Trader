@@ -171,7 +171,7 @@ function quoteText(q) {
     "\nTimestamp check: " + freshness(q.as_of).freshness +
     "\n<i>Timestamp age is not proof of a live exchange tick. Verify market session before acting.</i>";
 }
-async function createSummaryImage(env, symbol, data) {
+async function createFallbackSummaryImage(env, symbol, data) {
   const forecast = data?.pre_market?.forecast?.prediction || {};
   const gaps = data?.pre_market?.gap_statistics?.gap_refill || {};
   const up = gaps.up_gaps || {}, down = gaps.down_gaps || {};
@@ -238,6 +238,59 @@ async function createSummaryImage(env, symbol, data) {
   if (!bytes.byteLength || bytes.byteLength > 8 * 1024 * 1024) throw new Error("Summary image is empty or exceeds 8 MB");
   await recordDiagnostic(env, { type: "image", stage: "render", ok: true, bytes: bytes.byteLength, labels: labels.length });
   return bytes;
+}
+
+
+async function createSummaryImage(env, symbol, data) {
+  if (!env.GEMINI_API_KEY) {
+    await recordDiagnostic(env,{type:"image",stage:"gemini_generation",ok:false,reason:"GEMINI_API_KEY not configured; deterministic fallback used"});
+    return createFallbackSummaryImage(env,symbol,data);
+  }
+  const model=String(env.GEMINI_IMAGE_MODEL||"gemini-3-pro-image").trim();
+  const evidence={
+    symbol,generated_at:data?.generated_at,session:data?.session,mode:data?.mode,
+    quote:data?.quote,daily_metrics:data?.daily_metrics,
+    pre_market:data?.pre_market?.forecast?.prediction,
+    technical_pack:data?.technical_pack,
+    crossover_studies:data?.multi_timeframe_crossovers,
+    option_chain:data?.live_option_chain,
+    official_plans:data?.official_plans,news:(data?.news||[]).slice(0,4),
+    strategist_summary:data?.strategist_summary
+  };
+  const prompt="Create a premium institutional-quality Indian equity index market decision infographic, landscape 16:9, 1K resolution, dark navy background, restrained teal/green/red accents, clean editorial grid, crisp readable typography, professional financial terminal design. Title: "+symbol+" Market Intelligence Brief. Use ONLY the facts in the supplied JSON. Do not invent or extrapolate any number. Do not add unsupported market facts. Show: (1) market verdict and session state, (2) six timeframe trend/crossover table for 3m, 5m, 10m, 15m, 30m and 1H, (3) key price and daily levels, (4) momentum/volatility, (5) derivatives only if supplied, (6) bullish/base/bearish scenarios and no-trade condition, (7) best official trade plan or NO TRADE, (8) data quality. Clearly label historical crossover results as backtest evidence, not forecasts. If a field is missing, write 'Not supplied' or omit it; never write N/A repeatedly. Prioritise concise legible labels over decorative graphics. Avoid charts that imply a future price path. Include source/time freshness. JSON evidence: "+JSON.stringify(evidence).slice(0,18000);
+  const url="https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent(model)+":generateContent";
+  const response=await fetch(url,{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_API_KEY},
+    body:JSON.stringify({contents:[{parts:[{text:prompt}]}],generationConfig:{responseModalities:["TEXT","IMAGE"],imageConfig:{aspectRatio:"16:9",imageSize:"1K"}}}),
+    signal:AbortSignal.timeout(60000)});
+  const payload=await response.json();
+  if(!response.ok)throw new Error("Gemini image model "+model+" returned HTTP "+response.status+": "+JSON.stringify(payload).slice(0,450));
+  const parts=payload?.candidates?.[0]?.content?.parts||[];
+  const imagePart=parts.find(p=>p.inlineData?.data||p.inline_data?.data);
+  const encoded=imagePart?.inlineData?.data||imagePart?.inline_data?.data;
+  if(!encoded)throw new Error("Gemini image model returned no image part");
+  const binary=atob(encoded);
+  const bytes=Uint8Array.from(binary,ch=>ch.charCodeAt(0));
+  if(bytes.length<1000||bytes.length>8*1024*1024)throw new Error("Gemini image output has invalid size: "+bytes.length);
+  const mime=imagePart.inlineData?.mimeType||imagePart.inline_data?.mime_type||"image/png";
+  if(!mime.startsWith("image/"))throw new Error("Gemini returned a non-image payload");
+  await recordDiagnostic(env,{type:"image",stage:"gemini_generation",ok:true,model,bytes:bytes.length,mime});
+  return bytes.buffer;
+}
+
+function formatCrossoverStudies(report) {
+  if(!report)return "Historical crossover study unavailable.";
+  const rows=[];
+  for(const tf of ["3m","5m","10m","15m","30m","1H"]){
+    const study=report.studies?.[tf];
+    if(!study||study.candles<55){rows.push("<b>"+tf+"</b>: Insufficient history ("+(study?.candles||0)+" completed candles).");continue;}
+    const parts=(study.pairs||[]).map(p=>{
+      const latest=p.latest_cross? p.latest_cross.direction+" at "+dateTimeIST(p.latest_cross.timestamp)+" · entry "+money(p.latest_cross.entry):"No crossover in retained history";
+      const hist=p.outcomes_10_bars? "10-bar study: "+p.outcomes_10_bars.win_rate_pct+"% positive (n="+p.outcomes_10_bars.sample+"), median return "+signedText(p.outcomes_10_bars.median_return_pct,2)+"%, MFE "+numberText(p.outcomes_10_bars.median_mfe_points)+" pts, MAE "+numberText(p.outcomes_10_bars.median_mae_points)+" pts":"Historical outcome sample insufficient";
+      return p.pair+" "+p.alignment+" · latest "+latest+" · "+hist;
+    });
+    rows.push("<b>"+tf+"</b> · "+study.candles+" candles · "+parts.join("\n"));
+  }
+  return rows.join("\n\n");
 }
 
 function splitTelegramChunks(text, limit = 3500) {
@@ -870,6 +923,7 @@ async function buildSymbolReport(env, symbol, label) {
     ["quote", () => getQuote(env, s)],
     ["official_trade_plans", () => getOfficialPlans(env, s)],
     ["daily_history", () => getDailyHistory(env, s)],
+    ["multi_timeframe_crossovers", () => buildMultiTimeframeCrossoverReport(env, s)],
     ["news", () => getNews(env, s, 40)],
     ["technical_pack_" + timeframe, () => getTechnicalPack(env, s, timeframe)],
     ["pre_market_forecast", () => preMarketMode ? getPreMarketData(env, s) : Promise.resolve(null)],
@@ -881,6 +935,7 @@ async function buildSymbolReport(env, symbol, label) {
   const quoteResult = getStage("quote");
   const planResult = getStage("official_trade_plans");
   const historyResult = getStage("daily_history");
+  const crossoverResult = getStage("multi_timeframe_crossovers");
   const newsResult = getStage("news");
   const technicalResult = getStage("technical_pack_" + timeframe);
   const preMarketResult = getStage("pre_market_forecast");
@@ -891,6 +946,8 @@ async function buildSymbolReport(env, symbol, label) {
   const plans = Array.isArray(planData?.plans) ? planData.plans : [];
   const history = historyResult.value || null;
   const metrics = dailyMetrics(history);
+  const crossoverReport = crossoverResult.value || null;
+  const crossoverBlock = formatCrossoverStudies(crossoverReport);
   const news = newsResult.value ? newsItems(newsResult.value) : [];
   const technicalPack = technicalResult.value || null;
   const preMarketData = preMarketResult.value || null;
@@ -927,12 +984,13 @@ async function buildSymbolReport(env, symbol, label) {
     symbol: s, generated_at: new Date().toISOString(), session: sessionData,
     mode: liveMode ? "live" : "pre-market / closed",
     quote, quote_freshness: freshness(qAsOf), daily_metrics: metrics,
-    pre_market: preMarketData, technical_pack: technicalPack, live_option_chain: optionData,
-    global_market_context: globalData, official_plans: plans, news
+    pre_market: preMarketData, technical_pack: technicalPack, multi_timeframe_crossovers: crossoverReport,
+    live_option_chain: optionData, global_market_context: globalData, official_plans: plans, news
   };
   const [aiSummaryResult, agentDeskResult] = await Promise.all([
     measured(env, "gemini_market_summary", () => geminiSummary(env,
       "You are MIDS chief market strategist for an Indian index options buyer. Write 5-7 concise sentences using only the JSON facts. " +
+      "Use the six-timeframe historical crossover study as a required input. Compare fresh crossover direction, alignment and 10-bar event-study results; do not infer a crossover when none is reported. " +
       "Cover trend across timeframes, price action, moving averages/crossovers, momentum, volatility regime, support/resistance, chart/candlestick patterns, " +
       "option-chain/IV/OI where available, macro/news and the official plan/backtest. Then state bullish, base and bearish scenarios with only sourced trigger/invalidation levels, " +
       "what would change the bias, and explicit no-trade conditions. " +
@@ -984,6 +1042,7 @@ async function buildSymbolReport(env, symbol, label) {
     "Quote: " + (quote ? freshness(qAsOf).freshness : "unavailable"),
     "Official plans: " + (planResult.status === "fulfilled" ? plans.length + " plan rows" : "request failed"),
     "Technical pack: " + (technicalPack?.available ? "available" : "unavailable / incomplete"),
+    "Multi-timeframe crossover study: " + (crossoverReport ? crossoverReport.source_status.map(x=>x.timeframe+":"+(x.ok?"ok":"failed")).join(", ") : "unavailable"),
     "News: " + (newsResult.status === "fulfilled" ? news.length + " relevant items displayed" : "source unavailable"),
     "Gemini: " + (env.GEMINI_API_KEY ? "configured" : "not configured"),
     "Not supplied by connected feeds: GIFT Nifty, live FII/DII flow and market-wide breadth are not inferred."
@@ -995,14 +1054,15 @@ async function buildSymbolReport(env, symbol, label) {
     "<b>1. Market price</b>\n" + quoteBlock,
     "<b>2. Market structure and daily levels</b>\n" + dailyLines,
     "<b>3. Technical indicators and chart patterns (" + escapeHtml(timeframe) + ")</b>\n" + technicalBlock,
-    "<b>4. Derivatives and option-chain context</b>\n" + optionBlock,
-    "<b>5. Official trade plans and opening confirmation</b>\n" + planBlocks,
-    "<b>6. Global market context</b>\n" + (globalLines.join(" · ") || "No global quotes returned by the connected feed.") +
+    "<b>4. Moving-average crossover research · Six timeframes</b>\n" + crossoverBlock,
+    "<b>5. Derivatives and option-chain context</b>\n" + optionBlock,
+    "<b>6. Official trade plans and opening confirmation</b>\n" + planBlocks,
+    "<b>7. Global market context</b>\n" + (globalLines.join(" · ") || "No global quotes returned by the connected feed.") +
       "\n\nGIFT Nifty is shown only when supplied by the feed; otherwise it remains unavailable.",
-    "<b>7. News and catalysts</b>\n" + newsLines,
-    "<b>8. Independent Gemini analyst desk</b>\n" + agentDesk,
-    "<b>9. Chief strategist summary</b>\n" + escapeHtml(String(aiSummary).slice(0, 1400)),
-    "<b>10. Data quality and limitations</b>\n" + dataQuality,
+    "<b>8. News and catalysts</b>\n" + newsLines,
+    "<b>9. Independent Gemini analyst desk</b>\n" + agentDesk,
+    "<b>10. Chief strategist summary</b>\n" + escapeHtml(String(aiSummary).slice(0, 1400)),
+    "<b>11. Data quality and limitations</b>\n" + dataQuality,
     "<i>All entry, stop and target values are labelled as underlying or option-premium levels. Missing data is not estimated. Historical statistics are evidence, not guarantees. Options buying analysis only; manual execution only. MIDS never places orders.</i>"
   ].filter(Boolean);
   const message = sections.join("\n\n");
