@@ -1844,7 +1844,13 @@ export default {
   },
   async scheduled(event, env, ctx) {
     const cron = event.cron;
-    if (cron === "*/15 4-10 * * 2-6") {\n      ctx.waitUntil(runLiveLevelsUpdate(env).catch(error =>\n        recordDiagnostic(env, { type:"live_levels", ok:false, error:String(error?.message || error).slice(0,500) })\n      ));\n      return;\n    }\n    if (cron === "*/2 3-10 * * 2-6") {
+    if (cron === "*/15 4-10 * * 2-6") {
+      ctx.waitUntil(runLiveLevelsUpdate(env).catch(error =>
+        recordDiagnostic(env, { type:"live_levels", ok:false, error:String(error?.message || error).slice(0,500) })
+      ));
+      return;
+    }
+    if (cron === "*/2 3-10 * * 2-6") {
       ctx.waitUntil(runLiveRecommendationScan(env).catch(error =>
         recordDiagnostic(env, { type:"live_scan", ok:false, error:String(error?.message || error).slice(0,500) })
       ));
