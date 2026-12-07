@@ -664,6 +664,7 @@ function intradayStructure(candles, timeframe) {
     if (l < usable[i-1].low && l < usable[i-2].low && l <= usable[i+1].low && l <= usable[i+2].low) lows.push({ price:l, timestamp:usable[i].timestamp });
   }
   const last = usable[usable.length-1] || null;
+  const priorClose = usable.length > 1 ? usable[usable.length-2].close : null;
   const recent = usable.slice(-16);
   const prior = usable.slice(-32,-16);
   const avgRange = xs => xs.length ? xs.reduce((a,c)=>a+(c.high-c.low),0)/xs.length : null;
@@ -677,8 +678,8 @@ function intradayStructure(candles, timeframe) {
     timeframe, candles:usable.length, last_candle:last?.timestamp||null, last_close:last?.close??null,
     swing_resistances:highs.slice(-6).map(x=>+x.price.toFixed(2)),
     swing_supports:lows.slice(-6).map(x=>+x.price.toFixed(2)),
-    nearest_resistance:last?highs.filter(x=>x.price>last.close).sort((a,b)=>a.price-b.price)[0]?.price??null:null,
-    nearest_support:last?lows.filter(x=>x.price<last.close).sort((a,b)=>b.price-a.price)[0]?.price??null:null,
+    nearest_resistance:last?highs.filter(x=>x.price>(priorClose??last.close)).sort((a,b)=>a.price-b.price)[0]?.price??null:null,
+    nearest_support:last?lows.filter(x=>x.price<(priorClose??last.close)).sort((a,b)=>b.price-a.price)[0]?.price??null:null,
     range_compression_ratio:compression, contracting_range:compression!==null&&compression<0.8,
     converging_swing_trendlines:converging,
     pattern_bias:converging&&compression!==null&&compression<0.9?"POSSIBLE_CONVERGING_TRIANGLE":compression!==null&&compression<0.8?"VOLATILITY_COMPRESSION":"NO_CLEAR_COMPRESSION"
@@ -702,8 +703,9 @@ function assessMarketDecision(quote, crossoverReport, daily) {
   const close=num(m15.last_close);
   const aboveResistance=spot!==null&&r!==null&&spot>r&&close!==null&&close>r;
   const belowSupport=spot!==null&&s!==null&&spot<s&&close!==null&&close<s;
-  const oneHourBull=(studies["1H"]?.pairs||[]).filter(p=>["SMA 7/20","SMA 7/50"].includes(p.pair)).every(p=>p.alignment==="Bullish");
-  const oneHourBear=(studies["1H"]?.pairs||[]).filter(p=>["SMA 7/20","SMA 7/50"].includes(p.pair)).every(p=>p.alignment==="Bearish");
+  const oneHourPairs=(studies["1H"]?.pairs||[]).filter(p=>["SMA 7/20","SMA 7/50"].includes(p.pair));
+  const oneHourBull=oneHourPairs.length===2&&oneHourPairs.every(p=>p.alignment==="Bullish");
+  const oneHourBear=oneHourPairs.length===2&&oneHourPairs.every(p=>p.alignment==="Bearish");
   let state="NO TRADE", reason="No confirmed breakout or breakdown; wait for price and completed-candle confirmation.";
   if(aboveResistance&&bullish>=4&&oneHourBull){state="BREAKOUT CONFIRMED — RETEST REQUIRED";reason="15m price and close are above the latest confirmed swing resistance, with at least four bullish timeframe votes including 1H. Wait for a successful retest; this is not an entry yet.";}
   else if(belowSupport&&bearish>=4&&oneHourBear){state="BREAKDOWN CONFIRMED — RETEST REQUIRED";reason="15m price and close are below the latest confirmed swing support, with at least four bearish timeframe votes including 1H. Wait for a failed reclaim; this is not an entry yet.";}
@@ -713,7 +715,7 @@ function assessMarketDecision(quote, crossoverReport, daily) {
   const invalidationBear=s!==null?"Breakdown thesis invalid if price reclaims "+money(s)+" after the retest.":"Bearish invalidation level unavailable: insufficient confirmed 15m swing data.";
   return {state,reason,bullish_timeframe_votes:bullish,bearish_timeframe_votes:bearish,mixed_timeframe_votes:6-bullish-bearish,
     timeframe_votes:Object.fromEntries(tfs.map((tf,i)=>[tf,votes[i]])),
-    bullish_trigger:r,bearish_trigger:s,bullish_invalidation:r,bearish_invalidation:s,
+    bullish_trigger:r,bearish_trigger:s,bullish_invalidation:s,bearish_invalidation:r,
     structure_pattern:m15.pattern_bias||"INSUFFICIENT_DATA",range_compression_ratio:m15.range_compression_ratio??null,
     daily_pivot_support:daily?.s1??null,daily_pivot_resistance:daily?.r1??null,
     note:"Underlying index levels only. Options execution additionally requires a verified liquid contract, fresh premium, defined stop and acceptable risk/reward."
