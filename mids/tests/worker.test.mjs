@@ -186,7 +186,7 @@ test("all six timeframe crossovers influence plan direction and historical targe
   const output=mids.planReportBlock(plan,null,report);
   assert.match(output,/3m Bullish · 5m Bullish · 10m Bullish · 15m Bullish · 30m Bullish · 1H Bullish/);
   assert.match(output,/conservative target/);
-  assert.match(output,/Entry discipline/);
+  assert.match(output,/Entry rule:/);
   report.studies["1H"].pairs[0].alignment="Bearish";
   report.studies["1H"].pairs[1].alignment="Bearish";
   assert.match(mids.planReportBlock(plan,null,report),/WAIT — crossover conflict/);
