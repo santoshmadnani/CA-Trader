@@ -537,14 +537,14 @@ function crossoverStudy(candles, timeframe) {
     "SMA 7":smaSeries(closes,7),"SMA 20":smaSeries(closes,20),"SMA 50":smaSeries(closes,50),
     "EMA 9":emaSeries(closes,9),"EMA 21":emaSeries(closes,21),"EMA 50":emaSeries(closes,50),"EMA 200":emaSeries(closes,200)
   };
-  const pairs=[["SMA 7/20","SMA 7","SMA 20"],["SMA 7/50","SMA 7","SMA 50"],["EMA 9/21","EMA 9","EMA 21"],["EMA 9/50","EMA 9","EMA 50"]];
+  const pairs=[["SMA 7/20","SMA 7","SMA 20"],["SMA 7/50","SMA 7","SMA 50"],["EMA 9/21","EMA 9","EMA 21"],["EMA 9/50","EMA 9","EMA 50"],["EMA 9/200","EMA 9","EMA 200"]];
   const latest=rows.length-1, results=[];
   for(const [name,a,b] of pairs){
     const fast=series[a],slow=series[b],events=[];
-    for(let i=1;i<rows.length-1;i++){
+    for(let i=1;i<rows.length;i++){
       const direction=crossoverAt(fast,slow,i); if(!direction)continue;
       const future=rows.slice(i+1,Math.min(rows.length,i+61));
-      const entry=rows[i].close, sign=direction==="Bullish"?1:-1;
+      const entry=rows[i+1]?.open ?? rows[i].close, sign=direction==="Bullish"?1:-1;
       const outcomes={};
       for(const horizon of [3,5,10,15,30,60]){
         if(future.length<horizon){outcomes[horizon]={available:false};continue;}
@@ -554,7 +554,7 @@ function crossoverStudy(candles, timeframe) {
         const mae=Math.max(...slice.map(c=>sign>0?entry-c.low:c.high-entry));
         outcomes[horizon]={return_pct:+((terminal-entry)/entry*100*sign).toFixed(3),mfe_points:+mfe.toFixed(2),mae_points:+mae.toFixed(2)};
       }
-      events.push({timestamp:rows[i].timestamp,direction,entry:+entry.toFixed(2),outcomes});
+      events.push({timestamp:rows[i].timestamp,direction,entry:+entry.toFixed(2),entry_timestamp:rows[i+1]?.timestamp||null,outcomes});
     }
     const latestCross=[...events].reverse()[0]||null;
     const outcomesByHorizon={};
