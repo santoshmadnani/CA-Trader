@@ -1271,13 +1271,9 @@ async function getCachedCrossoverReport(env,symbol) {
 }
 function checkCrossoverGate(report,plan) {
   if(!report)return {ok:false,reason:"Six-timeframe crossover evidence unavailable"};
-  const consensus=crossoverConsensus(report);
-  const wanted=String(plan?.decision||"").toUpperCase()==="BUY"?"Bullish":"Bearish";
-  const aligned=consensus.votes[wanted]||0;
-  const oneHour=consensus.by_timeframe["1H"];
-  if(oneHour!==wanted)return {ok:false,reason:"1H moving-average crossover alignment conflicts with the proposed direction"};
-  if(aligned<4)return {ok:false,reason:"Only "+aligned+"/6 timeframes align with "+wanted+" crossover direction"};
-  return {ok:true,reason:aligned+"/6 timeframes and 1H confirm "+wanted+" crossover alignment"};
+  const context=crossoverPlanContext(plan,report);
+  if(context.status!=="aligned")return {ok:false,reason:"Execution timeframe "+(context.executionTf||"unknown")+", 1H or six-timeframe consensus conflicts; "+context.aligned+"/6 aligned"};
+  return {ok:true,reason:context.aligned+"/6 timeframes including execution timeframe "+context.executionTf+" and 1H confirm the proposed direction"};
 }
 function liveAlertSignature(symbol, plan) {
   const option = plan.option || {};
