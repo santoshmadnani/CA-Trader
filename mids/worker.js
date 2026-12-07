@@ -997,6 +997,14 @@ async function buildSymbolReport(env, symbol, label) {
     : (planResult.status === "rejected"
       ? "Official trade plans unavailable: " + escapeHtml(planResult.reason?.message || "source error")
       : "The official engine returned no trade-plan rows. Treat this as no confirmed setup, not as a directional signal.");
+  const crossoverSummary = crossoverConsensus(crossoverReport);
+  const crossoverDecisionContext = "Six-timeframe SMA 7/20 and SMA 7/50 consensus: " +
+    crossoverSummary.votes.Bullish + " bullish, " + crossoverSummary.votes.Bearish + " bearish, " +
+    crossoverSummary.votes.Mixed + " mixed, " + crossoverSummary.votes.Unavailable + " unavailable. " +
+    "3m " + crossoverSummary.by_timeframe["3m"] + " · 5m " + crossoverSummary.by_timeframe["5m"] +
+    " · 10m " + crossoverSummary.by_timeframe["10m"] + " · 15m " + crossoverSummary.by_timeframe["15m"] +
+    " · 30m " + crossoverSummary.by_timeframe["30m"] + " · 1H " + crossoverSummary.by_timeframe["1H"] +
+    ". Historical MFE/MAE is research evidence; official plan entry, stop and targets are not changed until a separate walk-forward validation proves an improvement.";
 
   const marketData = {
     symbol: s, generated_at: new Date().toISOString(), session: sessionData,
@@ -1060,7 +1068,7 @@ async function buildSymbolReport(env, symbol, label) {
     "Quote: " + (quote ? freshness(qAsOf).freshness : "unavailable"),
     "Official plans: " + (planResult.status === "fulfilled" ? plans.length + " plan rows" : "request failed"),
     "Technical pack: " + (technicalPack?.available ? "available" : "unavailable / incomplete"),
-    "Multi-timeframe crossover study: " + (crossoverReport ? crossoverReport.source_status.map(x=>x.timeframe+":"+(x.ok?"ok":"failed")).join(", ") : "unavailable"),
+    "Multi-timeframe crossover study: " + (crossoverReport ? crossoverReport.source_status.map(x=>x.timeframe+":"+(x.ok?"ok ("+x.candles+" candles)":"failed ("+x.error+")")).join(", ") : "unavailable"),
     "News: " + (newsResult.status === "fulfilled" ? news.length + " relevant items displayed" : "source unavailable"),
     "Gemini: " + (env.GEMINI_API_KEY ? "configured" : "not configured"),
     "Not supplied by connected feeds: GIFT Nifty, live FII/DII flow and market-wide breadth are not inferred."
