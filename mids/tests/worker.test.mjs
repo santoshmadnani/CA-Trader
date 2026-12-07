@@ -169,3 +169,29 @@ test("Gemini image generation requests a 16:9 infographic and extracts returned 
     assert.ok(bytes.byteLength>1000);
   }finally{globalThis.fetch=originalFetch;}
 });
+
+
+test("all six timeframe crossovers influence plan direction and historical target references", () => {
+  const report={studies:{}};
+  for(const tf of ["3m","5m","10m","15m","30m","1H"]){
+    report.studies[tf]={candles:100,pairs:[
+      {pair:"SMA 7/20",alignment:"Bullish",latest_cross:{direction:"Bullish",timestamp:"2026-12-07T03:40:00Z"},outcomes_by_horizon:{3:{sample:40,positive_pct:65,median_mfe_points:24,median_mae_points:12,median_return_pct:0.2},10:{sample:45,positive_pct:62,median_mfe_points:55,median_mae_points:22,median_return_pct:0.35},30:{sample:42,positive_pct:60,median_mfe_points:90,median_mae_points:35,median_return_pct:0.6}}},
+      {pair:"SMA 7/50",alignment:"Bullish"}
+    ]};
+  }
+  const plan={label:"Intraday",horizon:"intraday",timeframe:"5m",decision:"BUY",available:true,expired:false,
+    entry_low:25000,entry_high:25020,stop_loss:24950,target_1:25080,target_2:25120,
+    option:{symbol:"NIFTY 25000 CE",ltp:100,entry_low:98,entry_high:102,stop_loss:80,target_1:130,target_2:150},
+    score:65,gate:30,track_record:{filled:60,t1_hit_rate:62,expectancy_r_net:0.1}};
+  const output=mids.planReportBlock(plan,null,report);
+  assert.match(output,/3m Bullish · 5m Bullish · 10m Bullish · 15m Bullish · 30m Bullish · 1H Bullish/);
+  assert.match(output,/conservative target/);
+  assert.match(output,/Entry discipline/);
+  report.studies["1H"].pairs[0].alignment="Bearish";
+  report.studies["1H"].pairs[1].alignment="Bearish";
+  assert.match(mids.planReportBlock(plan,null,report),/WAIT — crossover conflict/);
+});
+
+test("09:07 IST is treated as pre-open auction, not a completed opening print", () => {
+  assert.equal(mids.nseSessionPhase(new Date("2026-12-07T03:37:00.000Z")),"pre-open auction");
+});
