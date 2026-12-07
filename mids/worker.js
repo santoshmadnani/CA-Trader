@@ -653,6 +653,72 @@ function crossoverStudy(candles, timeframe) {
   return {timeframe,candles:rows.length,last_candle:rows[latest]?.timestamp||null,latest_close:rows[latest]?.close??null,current_averages:current,pairs:results};
 }
 
+function intradayStructure(candles, timeframe) {
+  const rows = Array.isArray(candles) ? candles : [];
+  const usable = rows.slice(-100);
+  const highs = [], lows = [];
+  for (let i = 2; i < usable.length - 2; i++) {
+    const h = usable[i].high, l = usable[i].low;
+    if (h > usable[i-1].high && h > usable[i-2].high && h >= usable[i+1].high && h >= usable[i+2].high) highs.push({ price:h, timestamp:usable[i].timestamp });
+    if (l < usable[i-1].low && l < usable[i-2].low && l <= usable[i+1].low && l <= usable[i+2].low) lows.push({ price:l, timestamp:usable[i].timestamp });
+  }
+  const last = usable[usable.length-1] || null;
+  const recent = usable.slice(-16);
+  const prior = usable.slice(-32,-16);
+  const avgRange = xs => xs.length ? xs.reduce((a,c)=>a+(c.high-c.low),0)/xs.length : null;
+  const recentRange = avgRange(recent), priorRange = avgRange(prior);
+  const compression = recentRange !== null && priorRange !== null && priorRange > 0 ? +(recentRange/priorRange).toFixed(2) : null;
+  const latestHighs = highs.slice(-4), latestLows = lows.slice(-4);
+  const slope = points => points.length >= 2 ? (points[points.length-1].price-points[0].price)/(points.length-1) : null;
+  const highSlope = slope(latestHighs), lowSlope = slope(latestLows);
+  const converging = highSlope !== null && lowSlope !== null && highSlope < 0 && lowSlope > 0;
+  return {
+    timeframe, candles:usable.length, last_candle:last?.timestamp||null, last_close:last?.close??null,
+    swing_resistances:highs.slice(-6).map(x=>+x.price.toFixed(2)),
+    swing_supports:lows.slice(-6).map(x=>+x.price.toFixed(2)),
+    nearest_resistance:last?highs.filter(x=>x.price>last.close).sort((a,b)=>a.price-b.price)[0]?.price??null:null,
+    nearest_support:last?lows.filter(x=>x.price<last.close).sort((a,b)=>b.price-a.price)[0]?.price??null:null,
+    range_compression_ratio:compression, contracting_range:compression!==null&&compression<0.8,
+    converging_swing_trendlines:converging,
+    pattern_bias:converging&&compression!==null&&compression<0.9?"POSSIBLE_CONVERGING_TRIANGLE":compression!==null&&compression<0.8?"VOLATILITY_COMPRESSION":"NO_CLEAR_COMPRESSION"
+  };
+}
+
+function assessMarketDecision(quote, crossoverReport, daily) {
+  const spot=num(quote?.ltp);
+  const st=crossoverReport?.structure||{};
+  const m15=st["15m"]||{}, h1=st["1H"]||{};
+  const studies=crossoverReport?.studies||{};
+  const tfs=["3m","5m","10m","15m","30m","1H"];
+  const votes=tfs.map(tf=>{
+    const pairs=studies[tf]?.pairs||[];
+    const core=pairs.filter(p=>["SMA 7/20","SMA 7/50"].includes(p.pair));
+    if(core.length<2||core.some(p=>!["Bullish","Bearish"].includes(p.alignment)))return "Mixed";
+    return core.every(p=>p.alignment==="Bullish")?"Bullish":core.every(p=>p.alignment==="Bearish")?"Bearish":"Mixed";
+  });
+  const bullish=votes.filter(x=>x==="Bullish").length, bearish=votes.filter(x=>x==="Bearish").length;
+  const r=num(m15.nearest_resistance), s=num(m15.nearest_support);
+  const close=num(m15.last_close);
+  const aboveResistance=spot!==null&&r!==null&&spot>r&&close!==null&&close>r;
+  const belowSupport=spot!==null&&s!==null&&spot<s&&close!==null&&close<s;
+  const oneHourBull=(studies["1H"]?.pairs||[]).filter(p=>["SMA 7/20","SMA 7/50"].includes(p.pair)).every(p=>p.alignment==="Bullish");
+  const oneHourBear=(studies["1H"]?.pairs||[]).filter(p=>["SMA 7/20","SMA 7/50"].includes(p.pair)).every(p=>p.alignment==="Bearish");
+  let state="NO TRADE", reason="No confirmed breakout or breakdown; wait for price and completed-candle confirmation.";
+  if(aboveResistance&&bullish>=4&&oneHourBull){state="BREAKOUT CONFIRMED — RETEST REQUIRED";reason="15m price and close are above the latest confirmed swing resistance, with at least four bullish timeframe votes including 1H. Wait for a successful retest; this is not an entry yet.";}
+  else if(belowSupport&&bearish>=4&&oneHourBear){state="BREAKDOWN CONFIRMED — RETEST REQUIRED";reason="15m price and close are below the latest confirmed swing support, with at least four bearish timeframe votes including 1H. Wait for a failed reclaim; this is not an entry yet.";}
+  else if(r!==null&&spot!==null&&r>spot&&r-spot<=Math.max(10,spot*0.001)){state="WAIT FOR BREAKOUT";reason="Spot is approaching the nearest confirmed 15m swing resistance. A completed 15m close above it and multi-timeframe alignment are still required.";}
+  else if(s!==null&&spot!==null&&s<spot&&spot-s<=Math.max(10,spot*0.001)){state="WAIT FOR BREAKDOWN";reason="Spot is approaching the nearest confirmed 15m swing support. A completed 15m close below it and multi-timeframe alignment are still required.";}
+  const invalidationBull=r!==null?"Breakout thesis invalid if price closes back below "+money(r)+" after the retest.":"Bullish invalidation level unavailable: insufficient confirmed 15m swing data.";
+  const invalidationBear=s!==null?"Breakdown thesis invalid if price reclaims "+money(s)+" after the retest.":"Bearish invalidation level unavailable: insufficient confirmed 15m swing data.";
+  return {state,reason,bullish_timeframe_votes:bullish,bearish_timeframe_votes:bearish,mixed_timeframe_votes:6-bullish-bearish,
+    timeframe_votes:Object.fromEntries(tfs.map((tf,i)=>[tf,votes[i]])),
+    bullish_trigger:r,bearish_trigger:s,bullish_invalidation:r,bearish_invalidation:s,
+    structure_pattern:m15.pattern_bias||"INSUFFICIENT_DATA",range_compression_ratio:m15.range_compression_ratio??null,
+    daily_pivot_support:daily?.s1??null,daily_pivot_resistance:daily?.r1??null,
+    note:"Underlying index levels only. Options execution additionally requires a verified liquid contract, fresh premium, defined stop and acceptable risk/reward."
+  };
+}
+
 async function buildMultiTimeframeCrossoverReport(env,symbol) {
   const tasks=[
     ["1m_base",()=>getHistoricalCandles(env,symbol,"1m",15)],
@@ -672,7 +738,11 @@ async function buildMultiTimeframeCrossoverReport(env,symbol) {
   };
   const studies={};
   for(const tf of ["3m","5m","10m","15m","30m","1H"])studies[tf]=crossoverStudy(map[tf],tf);
-  return {generated_at:new Date().toISOString(),symbol,source:"Upstox historical OHLCV; 3m/10m/30m aggregated from 1m candles",source_status:results.map(x=>({timeframe:x.name,ok:x.ok,candles:x.data?.length||0,error:x.error||null})),studies};
+  const structure = {
+    "15m": intradayStructure(map["15m"], "15m"),
+    "1H": intradayStructure(map["1H"], "1H")
+  };
+  return {generated_at:new Date().toISOString(),symbol,source:"Upstox historical OHLCV; 3m/10m/30m aggregated from 1m candles",source_status:results.map(x=>({timeframe:x.name,ok:x.ok,candles:x.data?.length||0,error:x.error||null})),studies,structure};
 }
 
 function escapeHtml(value) {
@@ -1105,7 +1175,7 @@ async function buildSymbolReport(env, symbol, label) {
     mode: liveMode ? "live" : preOpenMode ? "pre-open auction" : "pre-market / closed",
     opening_context: auctionGap, quote, quote_freshness: freshness(qAsOf), daily_metrics: metrics,
     pre_market: preOpenMode ? null : preMarketData, technical_pack: technicalPack, multi_timeframe_crossovers: crossoverReport,
-    live_option_chain: optionData, global_market_context: globalData, official_plans: plans, news
+    live_option_chain: optionData, global_market_context: globalData, official_plans: plans, market_decision: assessMarketDecision(quote, crossoverReport, metrics), news
   };
   const [aiSummaryResult, agentDeskResult] = await Promise.all([
     measured(env, "gemini_market_summary", () => geminiSummary(env,
@@ -1313,9 +1383,12 @@ function buildLiveAlertMessage(symbol, plan, reasons) {
   ].join("\\n\\n");
 }
 
-function buildLevelsMessage(symbol, quote, history, planData) {
+function buildLevelsMessage(symbol, quote, history, planData, crossoverReport = null) {
   const metrics = dailyMetrics(history);
   const plans = Array.isArray(planData?.plans) ? planData.plans : [];
+  const decision = assessMarketDecision(quote, crossoverReport, metrics);
+  const structure = crossoverReport?.structure || {};
+  const m15 = structure["15m"] || {}, h1 = structure["1H"] || {};
   const lines = [
     "📍 <b>" + escapeHtml(symbol) + " KEY LEVELS</b>",
     "Spot: " + money(quote?.ltp) + " · Change: " + (quote?.change_pct === null || quote?.change_pct === undefined ? "N/A" : signedText(quote.change_pct, 2) + "%"),
@@ -1323,7 +1396,16 @@ function buildLevelsMessage(symbol, quote, history, planData) {
     "Resistance: R1 " + money(metrics.r1) + " · R2 " + money(metrics.r2) + " · R3 " + money(metrics.r3),
     "Support: S1 " + money(metrics.s1) + " · S2 " + money(metrics.s2) + " · S3 " + money(metrics.s3),
     "Daily SMA: 7 " + money(metrics.sma7) + " · 20 " + money(metrics.sma20) + " · 50 " + money(metrics.sma50),
-    "RSI(14): " + (metrics.rsi14 === null ? "N/A" : numberText(metrics.rsi14, 1))
+    "RSI(14): " + (metrics.rsi14 === null ? "N/A" : numberText(metrics.rsi14, 1)),
+    "<b>Intraday structure (confirmed swing levels)</b>",
+    "15m resistance: " + money(m15.nearest_resistance) + " · support: " + money(m15.nearest_support),
+    "1H resistance: " + money(h1.nearest_resistance) + " · support: " + money(h1.nearest_support),
+    "Pattern: " + escapeHtml(m15.pattern_bias || "INSUFFICIENT_DATA") + " · range compression: " + (m15.range_compression_ratio===null||m15.range_compression_ratio===undefined?"N/A":numberText(m15.range_compression_ratio,2)+"x"),
+    "<b>Market decision: " + escapeHtml(decision.state) + "</b>",
+    escapeHtml(decision.reason),
+    "Bullish trigger: " + money(decision.bullish_trigger) + " · invalidation: " + escapeHtml(decision.bullish_invalidation===null?"N/A":money(decision.bullish_invalidation)),
+    "Bearish trigger: " + money(decision.bearish_trigger) + " · invalidation: " + escapeHtml(decision.bearish_invalidation===null?"N/A":money(decision.bearish_invalidation)),
+    "Crossover votes: " + decision.bullish_timeframe_votes + " bullish · " + decision.bearish_timeframe_votes + " bearish · " + decision.mixed_timeframe_votes + " mixed (3m/5m/10m/15m/30m/1H)"
   ];
   if (plans.length) {
     lines.push("<b>Official plan levels</b>");
@@ -1366,7 +1448,7 @@ async function runLiveLevelsUpdate(env) {
       history: h.status === "fulfilled" ? h.value : null,
       plans: p.status === "fulfilled" ? p.value : null };
   }));
-  const blocks = results.map(x => buildLevelsMessage(x.symbol, x.quote, x.history, x.plans));
+  const blocks = await Promise.all(results.map(async x => {\n    try { return buildLevelsMessage(x.symbol, x.quote, x.history, x.plans, await buildMultiTimeframeCrossoverReport(env, x.symbol)); }\n    catch { return buildLevelsMessage(x.symbol, x.quote, x.history, x.plans, null); }\n  }));
   await telegram(env, chatId, "🔄 <b>MIDS LIVE LEVELS UPDATE</b> · " +
     escapeHtml(dateTimeIST(new Date().toISOString())) + "\n\n" + blocks.join("\n\n"));
   await recordDiagnostic(env, { type: "live_levels", ok: true, symbols: results.length,
@@ -1872,4 +1954,4 @@ export default {
   }
 };
 
-export { splitTelegramChunks, humanizeField, midsAlertQualifies, createSummaryImage, assessReportQuality, aggregateMinuteCandles, crossoverStudy, crossoverConsensus, formatCrossoverStudies, checkCrossoverGate, crossoverPlanContext, planReportBlock, buildTelegramExecutiveBrief, nseSessionPhase, buildLevelsMessage };
+export { splitTelegramChunks, humanizeField, midsAlertQualifies, createSummaryImage, assessReportQuality, aggregateMinuteCandles, crossoverStudy, crossoverConsensus, formatCrossoverStudies, checkCrossoverGate, crossoverPlanContext, planReportBlock, buildTelegramExecutiveBrief, nseSessionPhase, buildLevelsMessage, intradayStructure, assessMarketDecision };
