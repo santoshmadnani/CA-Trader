@@ -891,75 +891,60 @@ function crossoverPlanContext(plan, report) {
   const tfRaw=String(plan?.timeframe||"").toLowerCase();
   const executionTf=tfRaw.includes("3")?"3m":tfRaw.includes("5")?"5m":tfRaw.includes("10")?"10m":tfRaw.includes("15")?"15m":tfRaw.includes("30")?"30m":tfRaw.includes("60")||tfRaw.includes("1h")?"1H":horizon.includes("scalp")?"3m":horizon.includes("swing")?"1H":"5m";
   const direction=String(plan?.decision||"").toUpperCase()==="BUY"?"Bullish":"Bearish";
-  const study=report?.studies?.[executionTf],hour=report?.studies?.["1H"];
+  const tfs=["3m","5m","10m","15m","30m","1H"];
   const pairBias=x=>{const p=x?.pairs||[];const a=p[0]?.alignment,b=p[1]?.alignment;return a&&a===b?a:"Mixed";};
-  if(!study||!hour||study.candles<50||hour.candles<50)return {status:"unavailable",summary:"Insufficient completed candles for "+executionTf+"/1H confirmation; no crossover-based entry adjustment"};
-  const local=pairBias(study),higher=pairBias(hour);
-  const match=local===direction&&higher===direction;
-  const recent=[...(study.pairs||[])].map(p=>({name:p.pair,alignment:p.alignment,cross:p.latest_cross})).filter(p=>p.cross).sort((a,b)=>Date.parse(b.cross.timestamp)-Date.parse(a.cross.timestamp))[0];
+  const matrix=Object.fromEntries(tfs.map(tf=>[tf,pairBias(report?.studies?.[tf])]));
+  const aligned=tfs.filter(tf=>matrix[tf]===direction).length;
+  const localStudy=report?.studies?.[executionTf],hourStudy=report?.studies?.["1H"];
+  if(!localStudy||!hourStudy||localStudy.candles<50||hourStudy.candles<50)
+    return {status:"unavailable",executionTf,matrix,aligned,summary:"Insufficient completed candles for six-timeframe crossover confirmation; wait for verified alignment"};
+  const local=matrix[executionTf],higher=matrix["1H"];
+  const match=local===direction&&higher===direction&&aligned>=4;
+  const recent=(localStudy.pairs||[]).map(p=>({name:p.pair,cross:p.latest_cross})).filter(p=>p.cross).sort((a,b)=>Date.parse(b.cross.timestamp)-Date.parse(a.cross.timestamp))[0];
   const horizonBars=horizon.includes("scalp")?3:horizon.includes("swing")?30:10;
-  const outcomes=study.pairs?.[0]?.outcomes_by_horizon?.[horizonBars];
-  const hist=outcomes?" · "+horizonBars+"-bar SMA7/20 history "+outcomes.positive_pct+"% positive (n="+outcomes.sample+"), median "+signedText(outcomes.median_return_pct,2)+"%":"";
-  const crossText=recent?" · latest "+recent.name+" "+recent.cross.direction+" "+dateTimeIST(recent.cross.timestamp):" · no retained recent crossover";
-  return {status:match?"aligned":"conflict",summary:executionTf+" "+local+"; 1H "+higher+crossText+hist+(match?" · aligned":" · conflict: wait; do not chase")};
+  const outcomes=localStudy.pairs?.find(p=>p.pair==="SMA 7/20")?.outcomes_by_horizon?.[horizonBars];
+  const entryMid=(num(plan?.entry_low)!==null&&num(plan?.entry_high)!==null)?(num(plan.entry_low)+num(plan.entry_high))/2:null;
+  const reference=outcomes&&outcomes.sample>=30&&entryMid!==null?{
+    sample:outcomes.sample,positive_pct:outcomes.positive_pct,median_mfe_points:outcomes.median_mfe_points,median_mae_points:outcomes.median_mae_points,
+    conservative_target:direction==="Bullish"?+(entryMid+Math.max(0,outcomes.median_mfe_points)*0.7).toFixed(2):+(entryMid-Math.max(0,outcomes.median_mfe_points)*0.7).toFixed(2),
+    adverse_reference:direction==="Bullish"?+(entryMid-Math.max(0,outcomes.median_mae_points)*1.2).toFixed(2):+(entryMid+Math.max(0,outcomes.median_mae_points)*1.2).toFixed(2)
+  }:null;
+  const mapText=tfs.map(tf=>tf+" "+matrix[tf]).join(" · ");
+  const crossText=recent?" · latest local "+recent.name+" "+recent.cross.direction+" "+dateTimeIST(recent.cross.timestamp):" · no retained recent local crossover";
+  const historyText=outcomes?" · "+horizonBars+"-bar SMA 7/20 history "+outcomes.positive_pct+"% positive (n="+outcomes.sample+"), median MFE "+numberText(outcomes.median_mfe_points)+" / MAE "+numberText(outcomes.median_mae_points)+" points":" · historical target sample insufficient";
+  return {status:match?"aligned":"conflict",executionTf,matrix,aligned,reference,summary:mapText+" · "+aligned+"/6 align with "+direction+crossText+historyText+(match?" · local and 1H confirm":" · conflict or insufficient breadth: wait; do not chase")};
 }
+
 function planReportBlock(plan, preMarketBias = null, crossoverReport = null) {
-  const horizon = String(plan?.label || plan?.horizon || "Plan");
-  const tf = plan?.timeframe || "N/A";
-  const decisionRaw = String(plan?.decision || "NO_TRADE").toUpperCase();
-  const expired = !!plan?.expired;
-  const liveSide = plan?.available && !expired && ["BUY", "SELL"].includes(decisionRaw);
-  const option = liveSide && plan?.option && num(plan.option.ltp) !== null ? plan.option : null;
-  const recommendation = liveSide
-    ? (decisionRaw === "BUY" ? "BUY CALL" : "BUY PUT")
-    : preMarketBias === "UP" ? "BUY CALL BIAS — conditional after open"
-    : preMarketBias === "DOWN" ? "BUY PUT BIAS — conditional after open"
-    : preMarketBias ? "WAIT FOR OPENING-RANGE CONFIRMATION" : "NO TRADE";
-  const entry = option ? money(option.entry_low) + "–" + money(option.entry_high) : "N/A — no verified option-premium levels";
-  const t1 = option ? money(option.target_1) : "N/A";
-  const t2 = option ? money(option.target_2) : "N/A";
-  const sl = option ? money(option.stop_loss) : "N/A";
-  const contract = option ? [option.symbol || option.strike, option.option_type].filter(Boolean).join(" ") : "";
-  const score = num(plan?.score), gate = num(plan?.gate);
-  const confidence = plan?.confidence || {};
-  const track = plan?.track_record || {};
-  const measuredRate = num(track.t1_hit_rate, confidence.base_pct);
-  const sample = track.filled ?? confidence.n ?? "N/A";
-  const ci = confidence.available ? " · 95% CI " + numberText(confidence.ci_low, 0) + "–" + numberText(confidence.ci_high, 0) + "%" : "";
-  const netExp = num(track.expectancy_r_net, confidence.expectancy_net_r);
-  const backtestLine = measuredRate === null
-    ? "Backtest T1-before-SL: unavailable (sample " + sample + ")"
-    : "Backtest T1-before-SL: " + numberText(measuredRate, 1) + "% (n=" + sample + ")" +
-      (confidence.available ? "; adjusted estimate " + numberText(confidence.pct, 1) + "%" + ci : "") +
-      "; net expectancy " + (netExp === null ? "N/A" : signedText(netExp, 2) + "R");
-  const names = { trend: "Trend", vwap: "VWAP", momentum: "Mom", structure: "Structure", ma_crossover: "SMA cross" };
-  const factorParts = [];
-  for (const key of ["trend", "vwap", "momentum", "structure", "ma_crossover"]) {
-    const fs = num(plan?.factors?.[key]), wt = num(plan?.weights?.[key]);
-    if (fs !== null && wt !== null && wt > 0) factorParts.push(names[key] + " " + signedText(fs, 0) + "×" + Math.round(wt * 100) + "%");
-  }
-  const tfMa = plan?.ma_crossover?.timeframe || {};
-  const maLine = tfMa.available
-    ? "SMA7/20/50 (" + (tfMa.timeframe || tf) + "): " + [tfMa.sma7, tfMa.sma20, tfMa.sma50].map(x => x === null || x === undefined ? "N/A" : numberText(x)).join("/") +
-      " · " + (tfMa.alignment || "mixed")
-    : "Timeframe SMA crossover: unavailable";
-  const basis = planBasis(plan).slice(0, 220);
-  const edgeLabel = plan?.edge?.grade || "UNPROVEN";
+  const horizon=String(plan?.label||plan?.horizon||"Plan"),tf=plan?.timeframe||"N/A";
+  const decisionRaw=String(plan?.decision||"NO_TRADE").toUpperCase(),expired=!!plan?.expired;
+  const liveSide=plan?.available&&!expired&&["BUY","SELL"].includes(decisionRaw);
+  const crossover=crossoverPlanContext(plan,crossoverReport);
+  const blocked=liveSide&&crossover.status!=="aligned";
+  const option=liveSide&&!blocked&&plan?.option&&num(plan.option.ltp)!==null?plan.option:null;
+  const recommendation=blocked?"WAIT — crossover conflict":liveSide?(decisionRaw==="BUY"?"BUY CALL":"BUY PUT"):
+    preMarketBias==="UP"?"BUY CALL BIAS — conditional after open":preMarketBias==="DOWN"?"BUY PUT BIAS — conditional after open":preMarketBias?"WAIT FOR OPENING-RANGE CONFIRMATION":"NO TRADE";
+  const entry=option?money(option.entry_low)+"–"+money(option.entry_high):"No executable premium entry — confirmation/verified option levels required";
+  const confidence=plan?.confidence||{},track=plan?.track_record||{};
+  const rate=num(track.t1_hit_rate,confidence.base_pct),sample=track.filled??confidence.n??"not supplied";
+  const netExp=num(track.expectancy_r_net,confidence.expectancy_net_r);
+  const factors=["trend","vwap","momentum","structure","ma_crossover"].map(k=>num(plan?.factors?.[k])!==null?humanizeField(k)+" "+signedText(plan.factors[k],0):null).filter(Boolean).join(" · ");
+  const reference=crossover.reference;
   return [
-    "<b>" + escapeHtml(horizon) + " · " + escapeHtml(tf) + "</b>",
-    "Recommendation: <b>" + escapeHtml(recommendation) + "</b>" + (expired ? " · expired" : ""),\n    "Crossover confluence: " + escapeHtml(crossover.summary),
-    "Entry: " + escapeHtml(entry) + (option ? " · " + escapeHtml(contract) + " · premium LTP " + money(option.ltp) : ""),
-    "Target 1: " + escapeHtml(t1) + " · Target 2: " + escapeHtml(t2) + " · Target 3: N/A (engine supplies T1/T2 only)",
-    "Stop loss: " + escapeHtml(sl) + (plan?.valid_until && liveSide ? " · valid till " + escapeHtml(dateTimeIST(plan.valid_until)) : ""),
-    (!liveSide && preMarketBias ? "Opening condition: wait for 9:15–9:30 opening range, VWAP and live option-chain confirmation; premium entry/SL/targets are not yet verifiable." : ""),
-    "Model score: " + (score === null ? "N/A" : signedText(score, 1) + "/100") + (gate === null ? "" : " · gate ±" + numberText(gate, 0)),
-    "Factor score × weight: " + escapeHtml(factorParts.join(" · ") || "Unavailable"),
-    escapeHtml(maLine),
-    escapeHtml(backtestLine),
-    "Edge: " + escapeHtml(edgeLabel),
-    "Basis: " + escapeHtml(basis)
+    "<b>"+escapeHtml(horizon)+" · "+escapeHtml(tf)+"</b>",
+    "Recommendation: <b>"+escapeHtml(recommendation)+"</b>"+(expired?" · expired":""),
+    "Six-timeframe crossover confluence: "+escapeHtml(crossover.summary),
+    reference?"Historical crossover target reference (underlying): conservative target "+money(reference.conservative_target)+" · adverse reference "+money(reference.adverse_reference)+" · "+reference.positive_pct+"% positive (n="+reference.sample+"). This is a research reference, not a guaranteed target.":"Historical crossover target reference: insufficient sample; retain official levels only after confirmation.",
+    blocked?"Entry rule: no entry. Wait for the execution timeframe and 1H to align, then require a pullback/retest and VWAP confirmation.": "Entry rule: require a confirmed crossover on "+escapeHtml(crossover.executionTf||tf)+" and a pullback/retest holding the 7-period average; do not chase a gap extension.",
+    "Underlying entry: "+money(plan?.entry_low)+"–"+money(plan?.entry_high)+" · stop "+money(plan?.stop_loss)+" · official T1 "+money(plan?.target_1)+" · T2 "+money(plan?.target_2),
+    "Option: "+(option?escapeHtml(option.symbol||"Contract not named")+" · LTP "+money(option.ltp)+" · entry "+entry+" · SL "+money(option.stop_loss)+" · T1 "+money(option.target_1)+" · T2 "+money(option.target_2):"No verified executable option contract/premium levels"),
+    "Model score: "+(num(plan?.score)===null?"not supplied":signedText(plan.score,1)+"/100")+" · gate "+(num(plan?.gate)===null?"not supplied":numberText(plan.gate)),
+    "Indicator factors: "+(factors||"Not supplied"),
+    "Backtest T1-before-stop: "+(rate===null?"not supplied":numberText(rate,1)+"%")+" · sample "+sample+" · net expectancy "+(netExp===null?"not supplied":signedText(netExp,2)+"R"),
+    "Basis: "+escapeHtml(planBasis(plan).slice(0,220))
   ].join("\n\n");
 }
+
 function formatTechnicalPack(pack) {
   if (!pack || pack.available === false) return "Technical indicator pack unavailable from the connected analysis source.";
   const blocks = [];
@@ -1076,6 +1061,16 @@ async function buildSymbolReport(env, symbol, label) {
     ? (preMarketData ? formatPreMarketOutlook(preMarketData, s) :
       "<b>Pre-market forecast</b>\nUnavailable: " + escapeHtml(preMarketResult.reason?.message || "source unavailable") + ". No opening gap or closing level has been guessed.")
     : null;
+  const auctionFresh=freshness(qAsOf);
+  const auctionGap=preOpenMode&&quote&&quote.ltp!==null&&quote.previous_close>0&&auctionFresh.freshness==="RECENT_SOURCE_TIMESTAMP"
+    ? {points:+(quote.ltp-quote.previous_close).toFixed(2),pct:+((quote.ltp/quote.previous_close-1)*100).toFixed(2),indicative:quote.ltp}:null;
+  const openingContextBlock=preOpenMode
+    ? "<b>Pre-open auction — gap indication</b>\n"+(auctionGap
+      ? (auctionGap.pct>0?"Indicative gap UP":auctionGap.pct<0?"Indicative gap DOWN":"Indicative flat open")+" "+signedText(auctionGap.points,2)+" points ("+signedText(auctionGap.pct,2)+"%) · indicative level "+money(auctionGap.indicative)+". Quote "+dateTimeIST(qAsOf)+".\nThis is not the confirmed 9:15 opening print. Recalculate from the actual open; ignore the overnight gap forecast."
+      : "No fresh indicative auction price supplied. Gap is unconfirmed; recheck the actual 9:15 opening print. Do not reuse the overnight forecast as live direction.")
+    : liveMode
+      ? "<b>Live session opening context</b>\nOpening gap: "+(quote&&quote.open!==null&&quote.previous_close>0?(quote.open>quote.previous_close?"UP":quote.open<quote.previous_close?"DOWN":"FLAT")+" "+signedText(quote.open-quote.previous_close,2)+" points ("+signedText((quote.open/quote.previous_close-1)*100,2)+"%)":"Opening print unavailable")+". Current price "+money(quote?.ltp)+". Use current VWAP and completed opening-range candles; disregard stale pre-market gap forecasts."
+      : null;
   const qAsOf = quote?.as_of || null;
   const now = new Date().toLocaleString("en-IN", { timeZone: IST, dateStyle: "medium", timeStyle: "short" });
   const newsLines = news.length ? news.map((item, i) => {
@@ -1108,7 +1103,7 @@ async function buildSymbolReport(env, symbol, label) {
   const marketData = {
     symbol: s, generated_at: new Date().toISOString(), session: sessionData,
     mode: liveMode ? "live" : preOpenMode ? "pre-open auction" : "pre-market / closed",
-    quote, quote_freshness: freshness(qAsOf), daily_metrics: metrics,
+    opening_context: auctionGap, quote, quote_freshness: freshness(qAsOf), daily_metrics: metrics,
     pre_market: preMarketData, technical_pack: technicalPack, multi_timeframe_crossovers: crossoverReport,
     live_option_chain: optionData, global_market_context: globalData, official_plans: plans, news
   };
@@ -1175,7 +1170,8 @@ async function buildSymbolReport(env, symbol, label) {
   const sections = [
     "📊 <b>MIDS · " + escapeHtml(humanizeField(label)) + " · " + escapeHtml(s) + "</b>\n" +
       escapeHtml(now) + " IST · Data sources: Upstox via CA Trader; delayed global data where labelled",
-    preMarketBlock,
+    preMarketMode ? preMarketBlock : null,
+    openingContextBlock,
     "<b>1. Market price</b>\n" + quoteBlock,
     "<b>2. Market structure and daily levels</b>\n" + dailyLines,
     "<b>3. Technical indicators and chart patterns (" + escapeHtml(timeframe) + ")</b>\n" + technicalBlock,
