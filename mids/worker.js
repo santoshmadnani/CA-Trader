@@ -1914,7 +1914,11 @@ async function handleTelegram(env, update) {
     } catch(e) { await telegram(env, chatId, "⚠️ Setup history unavailable: " + escapeHtml(e.message)); }
     return;
   }
-  if (c === "/today" || c === "/dayreport" || c === "/recommendations") {\n    try { await sendDailyRecommendationSummary(env,false); } catch(e) { await telegram(env,chatId,"⚠️ Daily summary unavailable: "+escapeHtml(e.message)); }\n    return;\n  }\n  if (c === "/backtest") {
+  if (c === "/today" || c === "/dayreport" || c === "/recommendations") {
+    try { await sendDailyRecommendationSummary(env,false); } catch(e) { await telegram(env,chatId,"⚠️ Daily summary unavailable: "+escapeHtml(e.message)); }
+    return;
+  }
+  if (c === "/backtest") {
     const s = String(arg || "NIFTY").toUpperCase();
     if (!SYMBOLS.includes(s)) { await telegram(env, chatId, "Supported indices: " + SYMBOLS.join(", ")); return; }
     try {
