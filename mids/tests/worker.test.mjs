@@ -230,7 +230,8 @@ test("quote freshness display is human-readable and explicitly not tick verifica
   assert.match(label,/not tick verification/);
 });
 
-\ntest("daily recommendation report displays all three target states and capital result only from recorded option returns", () => {
+
+test("daily recommendation report displays all three target states and capital result only from recorded option returns", () => {
   const day = new Date().toLocaleDateString("en-CA", {timeZone:"Asia/Kolkata"});
   const report = mids.formatDailyRecommendations("NIFTY", {items:[{
     date:day, recommendation:"BUY CALL", timeframe:"intraday", status:"target_2_hit",
