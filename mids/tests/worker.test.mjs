@@ -240,6 +240,6 @@ test("quote freshness display is human-readable and explicitly not tick verifica
   assert.match(report,/T1 HIT/);
   assert.match(report,/T2 HIT/);
   assert.match(report,/T3 NOT HIT|T3 Not confirmed/);
-  assert.match(report,/₹1,000/);
+  assert.match(report,/₹10,000/);
   assert.match(report,/₹20,000 summary/);
 });
