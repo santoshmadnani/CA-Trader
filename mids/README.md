@@ -25,7 +25,7 @@ Cloudflare cron weekdays use 1=Sunday and 2–6=Monday–Friday.
 
 - `0 2,3 * * 2-6`: scheduled reports at 07:30 and 08:30 IST.
 - `*/15 4-10 * * 2-6`: send a compact live levels bulletin for NIFTY, BANKNIFTY and SENSEX every 15 minutes; an in-code NSE session gate restricts delivery to 09:15–15:30 IST on active exchange days.\n- `*/2 3-10 * * 2-6`: scan for new high-conviction setups every two minutes; an in-code NSE session gate restricts the scanner to 09:15–15:30 IST on active exchange days.
-- `0 12 * * 2-6`: daily Gemini research review at 17:30 IST, after the regular session.
+- `45 9 * * 2-6`: daily recommendation outcome report at 15:15 IST for all three indices.\n- `0 12 * * 2-6`: daily Gemini research review at 17:30 IST, after the regular session.
 
 The live levels bulletin and high-conviction scanner evaluate NIFTY, BANKNIFTY and SENSEX. The levels bulletin is informational and does not depend on a setup passing the high-conviction alert filters. It is options-buying-only and will not alert on an underlying-only recommendation. Duplicate active plans are suppressed and the Worker applies a maximum of 10 new alerts per day.
 
@@ -42,7 +42,7 @@ The live levels bulletin and high-conviction scanner evaluate NIFTY, BANKNIFTY a
 - `/diagnostics` — recent pipeline stage logs and errors
 - `/learning` — latest daily Gemini research review
 - `/news NIFTY` — latest relevant news
-- `/setups NIFTY` — readable recorded setup history
+- `/setups NIFTY` — readable recorded setup history\n- `/today` — today’s model recommendations for NIFTY, BANKNIFTY and SENSEX, including recorded T1/T2/T3/SL outcomes and ₹20,000 indicative capital results
 - `/backtest NIFTY` — concise historical backtest summary
 
 Supported index symbols are NIFTY, BANKNIFTY and SENSEX.
