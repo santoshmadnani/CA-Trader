@@ -2037,7 +2037,10 @@ export default {
       ));
       return;
     }
-    if (cron === "45 9 * * 2-6") {\n      ctx.waitUntil(sendDailyRecommendationSummary(env,true).catch(error => recordDiagnostic(env,{type:"daily_recommendation_summary",ok:false,error:String(error?.message||error).slice(0,500)})));\n      return;\n    }\n    if (cron === "0 12 * * 2-6") {
+    if (cron === "45 9 * * 2-6") {
+      ctx.waitUntil(sendDailyRecommendationSummary(env,true).catch(error => recordDiagnostic(env,{type:"daily_recommendation_summary",ok:false,error:String(error?.message||error).slice(0,500)})));
+      return;
+    }\n    if (cron === "0 12 * * 2-6") {
       ctx.waitUntil(runDailyLearningReview(env).catch(error =>
         recordDiagnostic(env, { type:"daily_learning", ok:false, error:String(error?.message || error).slice(0,500) })
       ));
