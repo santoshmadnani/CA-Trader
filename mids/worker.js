@@ -167,7 +167,7 @@ function quoteText(q) {
     "Prev close: " + money(q.previous_close) + "\n" +
     "Change: " + (q.change === null ? "N/A" : (q.change > 0 ? "+" : "") + money(q.change)) +
     " (" + (q.change_pct === null ? "N/A" : (q.change_pct > 0 ? "+" : "") + q.change_pct + "%") + ")\n" +
-    "Volume: " + (q.volume === null ? "N/A" : Number(q.volume).toLocaleString("en-IN")) + "\n" +
+    "Number of units traded: " + (q.volume === null ? "Not available" : Number(q.volume).toLocaleString("en-IN")) + "\n" +
     "Source: " + q.source + (q.as_of ? "\nAs of: " + q.as_of : "") +
     "\nTimestamp check: " + freshness(q.as_of).freshness +
     "\n<i>Timestamp age is not proof of a live exchange tick. Verify market session before acting.</i>";
@@ -381,7 +381,7 @@ async function telegramPhoto(env, chatId, pngBytes, caption = "MIDS market snaps
 
 function buildTelegramExecutiveBrief(report) {
   const d=report?.marketData||{},symbol=d.symbol||report?.symbol||"INDEX",q=d.quote||{},m=d.daily_metrics||{};
-  const lines=["📊 <b>MIDS "+escapeHtml(symbol)+" — Unified market briefing</b>",
+  const lines=["📊 <b>MIDS "+escapeHtml(symbol)+" — Simple market update</b>",
     escapeHtml(dateTimeIST(d.generated_at))+" · "+escapeHtml(d.mode||"session state unavailable")];
   const ltp=num(q.ltp),prev=num(q.previous_close),chg=ltp!==null&&prev!==null?ltp-prev:num(q.change);
   const pct=ltp!==null&&prev?chg/prev*100:num(q.change_pct);
@@ -402,9 +402,9 @@ function buildTelegramExecutiveBrief(report) {
     const outcome=p[0]?.outcomes_by_horizon?.[tf==="3m"?3:tf==="5m"?5:tf==="10m"?10:tf==="15m"?15:tf==="30m"?30:60];
     return tf+" "+(st?.candles>=50?bias:"Insufficient")+(ev?" · "+ev.direction+" "+dateTimeIST(ev.timestamp):"")+(outcome?" · "+outcome.positive_pct+"% positive n="+outcome.sample:"");
   }).join("\n");
-  lines.push("<b>Moving-average crossover map</b>\n"+matrix);
+  lines.push("<b>Trend across different time periods</b>\n"+matrix);
   const plans=Array.isArray(d.official_plans)?d.official_plans:[];
-  lines.push("<b>Trade plans — crossover-adjusted</b>");
+  lines.push("<b>Possible trades — only after confirmation</b>");
   if(!plans.length)lines.push("Official plan engine returned no actionable plan. No trade until confirmed.");
   for(const p of plans.slice(0,3)){
     const cx=crossoverPlanContext(p,d.multi_timeframe_crossovers);
@@ -1065,15 +1065,15 @@ function planReportBlock(plan, preMarketBias = null, crossoverReport = null) {
   return [
     "<b>"+escapeHtml(horizon)+" · "+escapeHtml(tf)+"</b>",
     "Recommendation: <b>"+escapeHtml(recommendation)+"</b>"+(expired?" · expired":""),
-    "Six-timeframe crossover confluence: "+escapeHtml(crossover.summary),
-    marketDecision?"Market structure: "+escapeHtml(marketDecision.reason)+" Bullish trigger "+money(marketDecision.bullish_trigger)+" · bearish trigger "+money(marketDecision.bearish_trigger):"Market structure decision: unavailable; do not infer a breakout from missing candles.",
-    reference?"Historical crossover target reference (underlying): conservative target "+money(reference.conservative_target)+" · adverse reference "+money(reference.adverse_reference)+" · "+reference.positive_pct+"% positive (n="+reference.sample+"). This is a research reference, not a guaranteed target.":"Historical crossover target reference: insufficient sample; retain official levels only after confirmation.",
-    blocked?"Entry rule: no entry. Wait for the execution timeframe and 1H to align, then require a pullback/retest and VWAP confirmation.": "Entry rule: require a confirmed crossover on "+escapeHtml(crossover.executionTf||tf)+" and a pullback/retest holding the 7-period average; do not chase a gap extension.",
+    "Trend check across 6 time periods: "+escapeHtml(crossover.summary),
+    marketDecision?"What the price movement is telling us: "+escapeHtml(marketDecision.reason)+" Bullish trigger "+money(marketDecision.bullish_trigger)+" · bearish trigger "+money(marketDecision.bearish_trigger):"Market structure decision: unavailable; do not infer a breakout from missing candles.",
+    reference?"Past price-movement study (not a promise): cautious reference target "+money(reference.conservative_target)+" · adverse reference "+money(reference.adverse_reference)+" · "+reference.positive_pct+"% positive (n="+reference.sample+"). This is a research reference, not a guaranteed target.":"Historical crossover target reference: insufficient sample; retain official levels only after confirmation.",
+    blocked?"When to consider entry: do not enter yet. Wait until the shorter chart and 1-hour chart point in the same direction, then wait for the price to come back and hold before considering a trade.": "When to consider entry: first wait for the average-price lines to cross on "+escapeHtml(crossover.executionTf||tf)+" and a pullback/retest holding the 7-period average; do not chase a gap extension.",
     "Underlying entry: "+money(plan?.entry_low)+"–"+money(plan?.entry_high)+" · stop "+money(plan?.stop_loss)+" · official T1 "+money(plan?.target_1)+" · T2 "+money(plan?.target_2),
     "Option: "+(option?escapeHtml(option.symbol||"Contract not named")+" · LTP "+money(option.ltp)+" · entry "+entry+" · SL "+money(option.stop_loss)+" · T1 "+money(option.target_1)+" · T2 "+money(option.target_2):"No verified executable option contract/premium levels"),
     "Model score: "+(num(plan?.score)===null?"not supplied":signedText(plan.score,1)+"/100")+" · gate "+(num(plan?.gate)===null?"not supplied":numberText(plan.gate)),
-    "Indicator factors: "+(factors||"Not supplied"),
-    "Backtest T1-before-stop: "+(rate===null?"not supplied":numberText(rate,1)+"%")+" · sample "+sample+" · net expectancy "+(netExp===null?"not supplied":signedText(netExp,2)+"R"),
+    "Reasons considered by the model: "+(factors||"Not available"),
+    "Past test: target reached before stop in "+(rate===null?"not available":numberText(rate,1)+"%")+" of cases · examples checked "+sample+" · average result after costs "+(netExp===null?"not available":signedText(netExp,2)+" times the risk"),
     "Basis: "+escapeHtml(planBasis(plan).slice(0,220))
   ].join("\n\n");
 }
