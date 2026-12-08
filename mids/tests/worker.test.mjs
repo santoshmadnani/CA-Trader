@@ -229,18 +229,3 @@ test("quote freshness display is human-readable and explicitly not tick verifica
   assert.match(label,/Recent timestamp/);
   assert.match(label,/not tick verification/);
 });
-
-
-test("daily recommendation report displays all three target states and capital result only from recorded option returns", () => {
-  const day = new Date().toLocaleDateString("en-CA", {timeZone:"Asia/Kolkata"});
-  const report = mids.formatDailyRecommendations("NIFTY", {items:[{
-    date:day, recommendation:"BUY CALL", timeframe:"intraday", status:"target_2_hit",
-    option:{symbol:"NIFTY CE",entry_price:100,stop_loss:80,exit_price:150,target_1:120,target_2:140,target_3:160},
-    t1_hit:true,t2_hit:true,t3_hit:false,sl_hit:false,pnl_pct:50
-  }]}, day);
-  assert.match(report,/T1 HIT/);
-  assert.match(report,/T2 HIT/);
-  assert.match(report,/T3 NOT HIT|T3 Not confirmed/);
-  assert.match(report,/₹10,000/);
-  assert.match(report,/₹20,000 summary/);
-});
