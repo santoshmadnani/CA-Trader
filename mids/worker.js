@@ -1772,6 +1772,31 @@ async function handleTelegram(env, update) {
   const [cmd, arg] = raw.split(/\s+/, 2);
   const c = (cmd || "").toLowerCase().split("@")[0];
   if (c === "/start" || c === "/help") {
+    try {
+      const commands = [
+        {command:"quote",description:"Formatted index quote"},
+        {command:"levels",description:"Support, resistance, SMA and RSI"},
+        {command:"options",description:"Option-chain summary"},
+        {command:"setup",description:"Official trade plan"},
+        {command:"analysis",description:"Full research report and image"},
+        {command:"selftest",description:"Test report and image pipeline"},
+        {command:"news",description:"Latest market news"},
+        {command:"setups",description:"Recorded setup history"},
+        {command:"backtest",description:"Historical statistics"},
+        {command:"today",description:"Today's recommendations and outcomes"},
+        {command:"learning",description:"Latest Gemini research review"},
+        {command:"diagnostics",description:"Recent pipeline logs"},
+        {command:"status",description:"MIDS service status"}
+      ];
+      const response = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/setMyCommands", {
+        method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({commands}), signal:AbortSignal.timeout(10000)
+      });
+      const result = await response.json();
+      if (!response.ok || !result.ok) throw new Error(result.description || "Telegram command-menu registration failed");
+      await recordDiagnostic(env,{type:"telegram_command_menu",ok:true,commands:commands.length});
+    } catch(error) {
+      await recordDiagnostic(env,{type:"telegram_command_menu",ok:false,error:String(error?.message||error).slice(0,300)});
+    }
     await telegram(env, chatId, "🤖 <b>MIDS — Market Intelligence & Decision System</b>\n\n" +
       "/quote NIFTY — formatted index quote\n/levels NIFTY — key support, resistance, SMA, RSI and official plan levels only\n/options NIFTY — option-chain summary\n/setup NIFTY — official trade plan report\n/analysis NIFTY — full research report + summary image\n/selftest NIFTY — independent report and image pipeline test\n/news BANKNIFTY — latest market news\n/setups BANKNIFTY — recorded setup history\n/backtest BANKNIFTY — historical statistics\n/today — all three indices model recommendations and outcomes\n/learning — latest Gemini research review\n/diagnostics — recent pipeline logs\n/status — service status\n\n" +
       "Scheduled reports: 7:30 AM and 8:30 AM IST on NSE trading weekdays only; weekends and exchange holidays are suppressed.\nOptions buying analysis only. Manual execution only; this bot never places orders.");
