@@ -1258,8 +1258,8 @@ async function buildSymbolReport(env, symbol, label) {
 
   const dailyLines = [
     "Previous completed daily candle: " + (metrics.previous_session_date || "N/A"),
-    "Resistance: R1 " + money(metrics.r1) + " · R2 " + money(metrics.r2) + " · R3 " + money(metrics.r3),
-    "Support: S1 " + money(metrics.s1) + " · S2 " + money(metrics.s2) + " · S3 " + money(metrics.s3),
+    "Prices where the market may struggle to rise: " + money(metrics.r1) + " · " + money(metrics.r2) + " · " + money(metrics.r3),
+    "Prices where the market may find support: " + money(metrics.s1) + " · " + money(metrics.s2) + " · " + money(metrics.s3),
     "Daily SMA 7: " + money(metrics.sma7) + " · SMA 20: " + money(metrics.sma20) + " · SMA 50: " + money(metrics.sma50),
     "Daily RSI (14): " + (metrics.rsi14 === null ? "N/A" : numberText(metrics.rsi14, 1)),
     "Basis: classic floor pivots from the previous completed daily OHLC; moving averages and RSI use completed Upstox daily candles."
@@ -1454,22 +1454,22 @@ function buildLevelsMessage(symbol, quote, history, planData, crossoverReport = 
   const structure = crossoverReport?.structure || {};
   const m15 = structure["15m"] || {}, h1 = structure["1H"] || {};
   const lines = [
-    "📍 <b>" + escapeHtml(symbol) + " KEY LEVELS</b>",
+    "📍 <b>" + escapeHtml(symbol) + " — IMPORTANT PRICE LEVELS</b>",
     "Spot: " + money(quote?.ltp) + " · Change: " + (quote?.change_pct === null || quote?.change_pct === undefined ? "N/A" : signedText(quote.change_pct, 2) + "%"),
     "Quote time: " + escapeHtml(dateTimeIST(quote?.as_of)) + " · " + escapeHtml(freshnessLabel(quote?.as_of)),
     "Resistance: R1 " + money(metrics.r1) + " · R2 " + money(metrics.r2) + " · R3 " + money(metrics.r3),
     "Support: S1 " + money(metrics.s1) + " · S2 " + money(metrics.s2) + " · S3 " + money(metrics.s3),
-    "Daily SMA: 7 " + money(metrics.sma7) + " · 20 " + money(metrics.sma20) + " · 50 " + money(metrics.sma50),
-    "RSI(14): " + (metrics.rsi14 === null ? "N/A" : numberText(metrics.rsi14, 1)),
-    "<b>Intraday structure (confirmed swing levels)</b>",
+    "Average price over recent days (7 / 20 / 50 days): " + money(metrics.sma7) + " · " + money(metrics.sma20) + " · " + money(metrics.sma50),
+    "Buying vs selling strength (RSI): " + (metrics.rsi14 === null ? "Not available" : numberText(metrics.rsi14, 1)) + " — higher readings mean stronger recent buying; lower readings mean stronger recent selling.",
+    "<b>Recent price movement</b>",
     "15m resistance: " + money(m15.nearest_resistance) + " · support: " + money(m15.nearest_support),
     "1H resistance: " + money(h1.nearest_resistance) + " · support: " + money(h1.nearest_support),
-    "Pattern: " + escapeHtml(m15.pattern_bias || "INSUFFICIENT_DATA") + " · range compression: " + (m15.range_compression_ratio===null||m15.range_compression_ratio===undefined?"N/A":numberText(m15.range_compression_ratio,2)+"x"),
+    "Chart pattern: " + escapeHtml(m15.pattern_bias || "Not enough data") + " · recent price range compared with usual: " + (m15.range_compression_ratio===null||m15.range_compression_ratio===undefined?"Not available":numberText(m15.range_compression_ratio,2)+" times"),
     "<b>Market decision: " + escapeHtml(decision.state) + "</b>",
     escapeHtml(decision.reason),
     "Bullish trigger: " + money(decision.bullish_trigger) + " · invalidation: " + escapeHtml(decision.bullish_invalidation===null?"N/A":money(decision.bullish_invalidation)),
     "Bearish trigger: " + money(decision.bearish_trigger) + " · invalidation: " + escapeHtml(decision.bearish_invalidation===null?"N/A":money(decision.bearish_invalidation)),
-    "Crossover votes: " + decision.bullish_timeframe_votes + " bullish · " + decision.bearish_timeframe_votes + " bearish · " + decision.mixed_timeframe_votes + " mixed (3m/5m/10m/15m/30m/1H)"
+    "Trend across time periods: " + decision.bullish_timeframe_votes + " upward · " + decision.bearish_timeframe_votes + " downward · " + decision.mixed_timeframe_votes + " unclear (3, 5, 10, 15, 30 minutes and 1 hour)"
   ];
   if (plans.length) {
     lines.push("<b>Official plan levels</b>");
@@ -1693,15 +1693,17 @@ async function runDailyLearningReview(env) {
       daily_indicator_and_pattern_pack: technical.status === "fulfilled" ? technical.value : { unavailable: technical.reason?.message }
     };
   }));
-  const prompt = "Act as a daily multi-agent market research committee for Indian index options. Review ONLY the supplied MIDS/CA Trader data. " +
-    "Separate agents: (1) trend/price-action researcher, (2) momentum/volatility researcher, (3) derivatives researcher, (4) macro/news researcher, " +
-    "(5) risk and model-validation challenger. For each, state evidence, uncertainty and one testable hypothesis. " +
-    "Study recurring candlestick/chart patterns alongside indicator regimes and historical recommendation outcomes; distinguish descriptive co-occurrence from predictive edge. " +
-    "For each pattern hypothesis, specify a falsifiable rule, lookback, timeframe, entry, exit, stop, costs, minimum sample and walk-forward split. " +
-    "Then list up to three backtests to run next, with entry rule, exit rule, timeframe and required sample. " +
+  const prompt = "Act as a daily market research team for Indian index options. Review ONLY the supplied MIDS/CA Trader data. " +
+    "Write the entire report in simple, everyday English that a person with no finance or technical background can understand. This is a strict requirement. " +
+    "Use short sentences and familiar words. Do not write like an academic paper or research report. Avoid technical terms, abbreviations, formulas and unexplained indicator names. " +
+    "If a technical term is necessary, explain it immediately in plain English in the same sentence. For example, say 'the average price over the last 20 candles (20 EMA)' rather than using '20 EMA' alone. " +
+    "Organise the report under clear headings: What we noticed; What it may mean; What could go wrong; What we should test next. " +
+    "Explain whether the market looks upward, downward, sideways or unclear, and explain why using simple words. " +
+    "For each of five viewpoints (price movement, buying/selling strength, options, news and risk), state the evidence, uncertainty and one testable idea in plain English. " +
+    "When describing a possible strategy, explain exactly what must happen before an entry, when to exit, where the loss limit belongs, estimated costs, how many past examples are needed and how it will be tested on later unseen dates. " +
+    "Distinguish patterns merely seen on old charts from patterns proven to make money. Do not claim a strategy works unless the supplied results prove it. " +
     "Do not invent numbers, do not claim an indicator exists if absent, and do not instruct a live trade. " +
-    "This is a research journal only: never change production parameters or alert thresholds. " +
-    "Finish with a short model-risk summary.\n" + JSON.stringify(datasets).slice(0, 14000);
+    "This is a research journal only: never change production parameters or alert thresholds. Finish with a short plain-English explanation of what is still uncertain.\n" + JSON.stringify(datasets).slice(0, 14000);
   const analysis = await geminiSummary(env, prompt, 1100);
   const result = {
     generated_at: new Date().toISOString(), session, symbols: datasets, gemini_review: analysis,
