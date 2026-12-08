@@ -13,7 +13,7 @@ const json = (data, status = 200) => new Response(JSON.stringify(data), {
   status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }
 });
 const safe = (v) => v === undefined || v === null || v === "" ? null : v;
-const MIDS_VERSION = "2026-12-07-structure-decision-2";
+const MIDS_VERSION = "2026-12-08-daily-recommendation-report-1";
 const DIAGNOSTIC_TTL = 60 * 60 * 24 * 14;
 
 async function recordDiagnostic(env, fields = {}) {
@@ -504,6 +504,64 @@ async function getRecommendationHistory(env, symbol, limit = 8) {
   const n = Math.max(1, Math.min(20, Number(limit) || 8));
   return caRequest(env, "/api/recommendations/history?symbol=" + encodeURIComponent(s) + "&limit=" + n);
 }
+
+function isTodayRecommendation(x, day = todayIST()) {
+  const raw = x?.timestamp || x?.created_at || x?.issued_at || x?.date || x?.datetime;
+  if (!raw) return false;
+  const t = Date.parse(raw);
+  return Number.isFinite(t) ? istParts(t).day === day : String(raw).slice(0,10) === day;
+}
+function formatDailyRecommendations(symbol, raw, day) {
+  const rows = Array.isArray(raw?.items) ? raw.items : Array.isArray(raw?.data?.items) ? raw.data.items : Array.isArray(raw?.recommendations) ? raw.recommendations : [];
+  const items = rows.filter(x => isTodayRecommendation(x, day));
+  if (!items.length) return "<b>"+symbol+"</b>\nNo dated recommendations returned for today.";
+  const out = ["<b>"+symbol+"</b> · "+items.length+" recommendation(s)"];
+  let total = 0, priced = 0;
+  for (const [i,x] of items.entries()) {
+    const o = x.option || x.contract || {};
+    const entry = num(o.entry_price,o.entry_low,o.entry,x.entry_price,x.entry_low,x.entry);
+    const stop = num(o.stop_loss,x.stop_loss);
+    const exit = num(o.exit_price,x.exit_price,x.exit);
+    const target = n => num(o["target_"+n],x["target_"+n],x["t"+n]);
+    const status = String(x.status || x.outcome || "Not confirmed").toLowerCase();
+    const hit = n => {
+      const keys = ["t"+n+"_hit","target_"+n+"_hit","t"+n+"_achieved","target_"+n+"_achieved"];
+      for (const k of keys) if (typeof x[k] === "boolean") return x[k] ? "HIT" : "NOT HIT";
+      return status.includes("t"+n+"_hit") || status.includes("target "+n+" hit") ? "HIT" : "Not confirmed";
+    };
+    const sl = x.sl_hit === true || x.stop_loss_hit === true || status.includes("stop loss") || status === "sl_hit" ? "YES" :
+      x.sl_hit === false || x.stop_loss_hit === false ? "NO" : "Not confirmed";
+    const pct = num(x.capital_return_pct,x.pnl_pct,x.return_pct,x.profit_pct,o.capital_return_pct,o.pnl_pct,o.return_pct) ??
+      (o.symbol && entry !== null && exit !== null && entry > 0 ? (exit/entry-1)*100 : null);
+    const pnl = pct === null ? null : 20000*pct/100;
+    if (pnl !== null) { total += pnl; priced++; }
+    out.push((i+1)+". "+escapeHtml(String(x.recommendation||x.decision||x.side||"Recommendation"))+" · "+escapeHtml(String(x.timeframe||x.horizon||"TF N/A"))+
+      (o.symbol ? " · "+escapeHtml(String(o.symbol)) : "")+
+      "\nEntry "+money(entry)+" · SL "+money(stop)+" · Exit "+money(exit)+
+      "\nT1 "+hit(1)+" · T2 "+hit(2)+" · T3 "+hit(3)+" · SL hit "+sl+
+      "\nTargets "+[1,2,3].map(n=>"T"+n+" "+money(target(n))).join(" | ")+
+      "\nStatus "+escapeHtml(String(x.status||x.outcome||"Not confirmed"))+
+      "\n₹20,000 result: "+(pnl===null?"Not verifiable from recorded option premium outcome":(pnl>=0?"+":"")+money(pnl)+" ("+(pct>=0?"+":"")+pct.toFixed(2)+"%)"));
+  }
+  out.push("\n<b>₹20,000 summary:</b> "+(priced ? (total>=0?"+":"")+money(total)+" across "+priced+" recommendation(s) with recorded option returns" : "Unavailable — no realised option return recorded."));
+  out.push("<i>Only provider-recorded outcomes are counted. ₹20,000 is a theoretical allocation per recommendation; lot-size rounding, fees, taxes, slippage and overlapping positions are excluded.</i>");
+  return out.join("\n");
+}
+async function sendDailyRecommendationSummary(env, scheduled = false) {
+  const chatId = await env.MIDS_KV?.get("telegram_chat_id");
+  if (!chatId || !env.TELEGRAM_BOT_TOKEN) throw new Error("Telegram chat or bot token is not configured");
+  const day = todayIST(), key = "daily_recommendations:sent:"+day;
+  if (scheduled && await env.MIDS_KV?.get(key) === "done") return;
+  const results = await Promise.all(SYMBOLS.map(async symbol => {
+    try { return {symbol,data:await getRecommendationHistory(env,symbol,50)}; }
+    catch (e) { return {symbol,error:String(e?.message||e)}; }
+  }));
+  const body = results.map(x => x.error ? "<b>"+x.symbol+"</b>\nHistory unavailable: "+escapeHtml(x.error) : formatDailyRecommendations(x.symbol,x.data,day));
+  await telegram(env,chatId,"📘 <b>MIDS DAILY MODEL RECOMMENDATIONS & OUTCOMES</b>\nDate: "+day+" IST\n\n"+body.join("\n\n")+"\n\n<i>Read-only audit. Missing outcomes are not treated as wins or losses.</i>");
+  if (scheduled) await env.MIDS_KV?.put(key,"done",{expirationTtl:864000});
+  await recordDiagnostic(env,{type:"daily_recommendation_summary",ok:true,scheduled,day});
+}
+
 async function getBacktest(env, symbol, count = 100) {
   const s = SYMBOLS.includes(String(symbol || "").toUpperCase()) ? String(symbol).toUpperCase() : "NIFTY";
   const n = Math.max(10, Math.min(100, Number(count) || 100));
@@ -1715,7 +1773,7 @@ async function handleTelegram(env, update) {
   const c = (cmd || "").toLowerCase().split("@")[0];
   if (c === "/start" || c === "/help") {
     await telegram(env, chatId, "🤖 <b>MIDS — Market Intelligence & Decision System</b>\n\n" +
-      "/quote NIFTY — formatted index quote\n/levels NIFTY — key support, resistance, SMA, RSI and official plan levels only\n/options NIFTY — option-chain summary\n/setup NIFTY — official trade plan report\n/analysis NIFTY — full research report + summary image\n/selftest NIFTY — independent report and image pipeline test\n/news BANKNIFTY — latest market news\n/setups BANKNIFTY — recorded setup history\n/backtest BANKNIFTY — historical statistics\n/learning — latest Gemini research review\n/diagnostics — recent pipeline logs\n/status — service status\n\n" +
+      "/quote NIFTY — formatted index quote\n/levels NIFTY — key support, resistance, SMA, RSI and official plan levels only\n/options NIFTY — option-chain summary\n/setup NIFTY — official trade plan report\n/analysis NIFTY — full research report + summary image\n/selftest NIFTY — independent report and image pipeline test\n/news BANKNIFTY — latest market news\n/setups BANKNIFTY — recorded setup history\n/backtest BANKNIFTY — historical statistics\n/today — all three indices model recommendations and outcomes\n/learning — latest Gemini research review\n/diagnostics — recent pipeline logs\n/status — service status\n\n" +
       "Scheduled reports: 7:30 AM and 8:30 AM IST on NSE trading weekdays only; weekends and exchange holidays are suppressed.\nOptions buying analysis only. Manual execution only; this bot never places orders.");
     return;
   }
@@ -1856,7 +1914,7 @@ async function handleTelegram(env, update) {
     } catch(e) { await telegram(env, chatId, "⚠️ Setup history unavailable: " + escapeHtml(e.message)); }
     return;
   }
-  if (c === "/backtest") {
+  if (c === "/today" || c === "/dayreport" || c === "/recommendations") {\n    try { await sendDailyRecommendationSummary(env,false); } catch(e) { await telegram(env,chatId,"⚠️ Daily summary unavailable: "+escapeHtml(e.message)); }\n    return;\n  }\n  if (c === "/backtest") {
     const s = String(arg || "NIFTY").toUpperCase();
     if (!SYMBOLS.includes(s)) { await telegram(env, chatId, "Supported indices: " + SYMBOLS.join(", ")); return; }
     try {
@@ -1948,7 +2006,7 @@ export default {
       ));
       return;
     }
-    if (cron === "0 12 * * 2-6") {
+    if (cron === "45 9 * * 2-6") {\n      ctx.waitUntil(sendDailyRecommendationSummary(env,true).catch(error => recordDiagnostic(env,{type:"daily_recommendation_summary",ok:false,error:String(error?.message||error).slice(0,500)})));\n      return;\n    }\n    if (cron === "0 12 * * 2-6") {
       ctx.waitUntil(runDailyLearningReview(env).catch(error =>
         recordDiagnostic(env, { type:"daily_learning", ok:false, error:String(error?.message || error).slice(0,500) })
       ));
