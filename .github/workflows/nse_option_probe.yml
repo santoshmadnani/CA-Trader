@@ -1,0 +1,45 @@
+name: Read-only NSE option history probe
+on:
+  push:
+    branches: [mids-integration]
+    paths:
+      - "scripts/nse_option_probe.py"
+      - ".github/workflows/nse_option_probe.yml"
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate probe
+        run: python -m py_compile scripts/nse_option_probe.py
+      - name: Copy probe to Oracle
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.ORACLE_HOST }}
+          username: ubuntu
+          key: ${{ secrets.ORACLE_SSH_KEY }}
+          source: "scripts/nse_option_probe.py"
+          target: "/tmp/mids-nse-probe"
+          strip_components: 1
+          timeout: 60s
+          command_timeout: 2m
+      - name: Probe NSE historical contract data
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          PROBE_RUN_ID: ${{ github.run_id }}
+        with:
+          host: ${{ secrets.ORACLE_HOST }}
+          username: ubuntu
+          key: ${{ secrets.ORACLE_SSH_KEY }}
+          envs: PROBE_RUN_ID
+          command_timeout: 5m
+          script: |
+            set -e
+            RUN_ID="\${PROBE_RUN_ID:-manual}"
+            LOG="/tmp/mids_nse_probe_\${RUN_ID}.log"
+            trap 'rm -f /tmp/mids-nse-probe/nse_option_probe.py; rmdir /tmp/mids-nse-probe 2>/dev/null || true' EXIT
+            /home/ubuntu/venv/bin/python /tmp/mids-nse-probe/nse_option_probe.py > "$LOG" 2>&1 || { cat "$LOG"; exit 1; }
+            cat "$LOG"

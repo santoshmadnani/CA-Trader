@@ -1,0 +1,40 @@
+name: Validate MIDS Worker
+on:
+  push:
+    branches: [mids-integration]
+    paths:
+      - "mids/**"
+      - ".github/workflows/validate_mids.yml"
+  pull_request:
+    branches: [mids-integration]
+    paths:
+      - "mids/**"
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check Worker JavaScript syntax
+        run: node --check mids/worker.js
+      - name: Run Worker unit tests when test suite is present
+        run: |
+          if [ -f mids/tests/worker.test.mjs ]; then
+            node --test mids/tests/worker.test.mjs
+          else
+            echo "Unit-test file is introduced by the MIDS quality PR; skipping on the legacy base branch."
+          fi
+      - name: Verify report, image, scanner and diagnostics are present
+        run: |
+          grep -q 'async function createSummaryImage' mids/worker.js
+          grep -q 'async function runLiveRecommendationScan' mids/worker.js
+          grep -q 'async function runDailyLearningReview' mids/worker.js
+          grep -q 'async function readDiagnostics' mids/worker.js
+          grep -q 'midsAlertQualifies' mids/worker.js
+          grep -q 'telegramPhoto' mids/worker.js
+          grep -q '"/telegram/webhook"' mids/worker.js
+      - name: Prevent order execution in MIDS Worker
+        run: |
+          ! grep -Eqi 'place_order|submit_order|/orders' mids/worker.js

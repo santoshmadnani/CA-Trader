@@ -1,0 +1,28 @@
+name: Read isolated research progress
+
+on:
+  pull_request:
+    branches: [CA-Trader-Bifurcated]
+    paths:
+      - ".github/workflows/research_status.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  status:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read temporary Oracle research log (read-only)
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.ORACLE_HOST }}
+          username: ubuntu
+          key: ${{ secrets.ORACLE_SSH_KEY }}
+          command_timeout: 2m
+          script: |
+            echo "--- temporary research files (including option replay) ---"
+            ls -lh /tmp/mids_nse_options_*.log /tmp/mids_nse_options_*.json /tmp/mids_advanced_*.log /tmp/mids_advanced_*.json /tmp/mids_research_* /tmp/mids-research 2>/dev/null || true
+            echo "--- newest research log tail ---"
+            NEWEST="$(ls -t /tmp/mids_nse_options_*.log /tmp/mids_advanced_*.log /tmp/mids_research_*.log 2>/dev/null | head -1)"
+            if [ -n "$NEWEST" ]; then echo "LOG=$NEWEST"; tail -n 100 "$NEWEST"; else echo "No run-specific log found yet."; fi
